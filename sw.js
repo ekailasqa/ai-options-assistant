@@ -1,5 +1,5 @@
 
-const CACHE = "ai-options-assistant-v2";
+const CACHE = "ai-options-assistant-v3";
 
 const ASSETS = [
   "./",
