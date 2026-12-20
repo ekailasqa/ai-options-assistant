@@ -1,5 +1,5 @@
 
-const CACHE_NAME = "ai-options-assistant-v5";
+const CACHE_NAME = "ai-options-assistant-v6";
 
 const FILES_TO_CACHE = [
   "./",

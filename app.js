@@ -4,7 +4,10 @@
 
   const DAILY_LIMIT = 500;
   const MAX_TRADES = 3;
-  const STORAGE_KEY = "paperTradeHistoryV3";
+  const STORAGE_KEY = "paperTradeHistoryV6";
+  const IMAGE_DB = "aiOptionsAssistantV6";
+  const MAX_IMAGES = 12;
+  const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
   const OLD_KEY = "paperRealised";
   const TIMEZONE = "Asia/Kolkata";
 
@@ -38,10 +41,21 @@
   function loadTrades() {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
-
       if (saved !== null) {
         const data = JSON.parse(saved);
         return Array.isArray(data) ? data : [];
+      }
+
+      // Migrate the original V3 history key without deleting the old copy.
+      for (const oldKey of ["paperTradeHistoryV5", "paperTradeHistoryV4", "paperTradeHistoryV3"]) {
+        const previous = localStorage.getItem(oldKey);
+        if (previous !== null) {
+          const data = JSON.parse(previous);
+          if (Array.isArray(data)) {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+            return data;
+          }
+        }
       }
 
       const old = Number(localStorage.getItem(OLD_KEY) || 0);
@@ -337,8 +351,92 @@
         : "Outside market session";
   }
 
+
+  // V6 screenshot journal: IndexedDB keeps image blobs out of localStorage.
+  function imageDb() {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open(IMAGE_DB, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("screenshots", { keyPath: "id" });
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+  async function imageStore(action, value) {
+    const db = await imageDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction("screenshots", action === "getAll" ? "readonly" : "readwrite");
+      const store = tx.objectStore("screenshots");
+      const req = action === "getAll" ? store.getAll() : action === "put" ? store.put(value) : store.delete(value);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  async function renderImages() {
+    const gallery = $("imageGallery");
+    if (!gallery) return;
+    gallery.replaceChildren();
+    try {
+      const items = (await imageStore("getAll")).sort((a,b) => b.createdAt-a.createdAt);
+      $("imageCount").textContent = `${items.length} / ${MAX_IMAGES} images`;
+      if (!items.length) { gallery.textContent = "No screenshots saved yet."; return; }
+      for (const item of items) {
+        const card = document.createElement("div"); card.className = "image-card";
+        const img = document.createElement("img"); img.src = URL.createObjectURL(item.blob); img.alt = item.name;
+        const meta = document.createElement("div"); meta.className = "image-meta";
+        const name = document.createElement("span"); name.textContent = item.name;
+        const del = document.createElement("button"); del.className = "secondary"; del.textContent = "Delete";
+        del.onclick = async () => { if (confirm("Delete this screenshot?")) { await imageStore("delete", item.id); renderImages(); } };
+        meta.append(name, del); card.append(img, meta); gallery.append(card);
+      }
+    } catch (e) { $("imageStatus").textContent = "Image storage unavailable: " + e.message; }
+  }
+  async function addImages(files) {
+    try {
+      const current = await imageStore("getAll"); let saved = 0;
+      for (const file of Array.from(files || [])) {
+        if (current.length + saved >= MAX_IMAGES) break;
+        if (!["image/png","image/jpeg","image/webp"].includes(file.type) || file.size > MAX_IMAGE_BYTES) continue;
+        await imageStore("put", { id: newId(), name: file.name, blob: file, createdAt: Date.now() }); saved++;
+      }
+      $("imageStatus").textContent = saved ? `${saved} screenshot(s) saved on this device.` : "No supported image saved. Check format, size (10 MB max) and 12-image limit.";
+      await renderImages();
+    } catch (e) { $("imageStatus").textContent = "Upload failed: " + e.message; }
+    $("imageInput").value = "";
+  }
+  function downloadFile(blob, name) {
+    const url = URL.createObjectURL(blob); const a = document.createElement("a");
+    a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  function exportCsv() {
+    const rows = [["date","pnl_inr","created_at"], ...trades.map(t => [t.date,t.pnl,t.createdAt])];
+    const csv = rows.map(row => row.map(v => `"${String(v).replaceAll('"','""')}"`).join(",")).join("\\r\\n");
+    downloadFile(new Blob([csv], {type:"text/csv;charset=utf-8"}), "ai-options-paper-trades-v6.csv");
+  }
+  function backupTrades() {
+    downloadFile(new Blob([JSON.stringify({version:6,exportedAt:new Date().toISOString(),trades},null,2)], {type:"application/json"}), "ai-options-assistant-backup-v6.json");
+  }
+  async function restoreTrades(file) {
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (!Array.isArray(data.trades)) throw new Error("Invalid backup format");
+      if (!confirm(`Replace current trade history with ${data.trades.length} entries?`)) return;
+      const old = trades;
+      trades = data.trades.filter(t => t && t.date && Number.isFinite(Number(t.pnl))).map(t => ({id:String(t.id||newId()),date:String(t.date),pnl:Number(t.pnl),createdAt:t.createdAt||new Date().toISOString()}));
+      if (!save()) trades = old;
+      render();
+    } catch(e) { alert("Restore failed: " + e.message); }
+    $("restoreFile").value = "";
+  }
+  $("imageInput")?.addEventListener("change", e => addImages(e.target.files));
+  $("exportBtn")?.addEventListener("click", exportCsv);
+  $("backupBtn")?.addEventListener("click", backupTrades);
+  $("restoreFile")?.addEventListener("change", e => restoreTrades(e.target.files[0]));
+
   render();
   updateMarket();
+  renderImages();
 
   setInterval(() => {
     render();

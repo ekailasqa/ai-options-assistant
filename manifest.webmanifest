@@ -2,7 +2,7 @@
 {
   "name": "AI Options Assistant - Paper Trading",
   "short_name": "AI Options",
-  "description": "Paper trading and daily risk management assistant.",
+  "description": "Paper trading, risk tracking and local chart screenshot journal.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

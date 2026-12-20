@@ -1,32 +1,20 @@
-# AI Options Trading Assistant — Prototype v0.1
+# AI Options Assistant V6
 
-A lightweight installable PWA shell for Android. It is currently a **local paper-trading prototype**.
+Mobile-first installable PWA for local paper-trading practice.
 
-## Included
-- Mobile-first dashboard for NIFTY 50 and SENSEX
-- User-selected ₹10,000 capital, ₹500 daily loss limit, ₹150 planned risk per trade
-- Local paper P&L tracker
-- Session-window display using Asia/Kolkata time
-- Browser notification permission test
-- PWA manifest and service worker for install/offline shell
+## V6 changes
+- V6 dashboard branding and refreshed mobile screenshot journal.
+- Upload, preview and delete PNG/JPG/WEBP chart screenshots using IndexedDB in the current browser. Maximum 12 images, 10 MB each. Images are not sent to a server.
+- CSV export, JSON trade-history backup and restore.
+- Service-worker cache version changed to V6 so deployed clients fetch updated assets.
+- Existing V3 paper-trade storage key is retained for compatibility.
 
-## Not included yet
-- No Zerodha/Kite Connect login or live quotes
-- No option-chain, OI, PCR, candle feed or technical signal calculations
-- No server-side monitoring or reliable push notifications while the phone is off
-- No real orders, broker-side risk lock, or trade execution
+## Limitations
+No live market feed, option chain, OI, PCR, indicator engine, AI signals, Zerodha/Kite integration, broker-side risk lock, real orders or background push alerts. WAIT is a placeholder, not a trade recommendation. Trades and screenshots are local to this browser; clear site data may delete them. JSON backup includes trade history only, not screenshots.
 
-## Run locally
-Serve this folder over HTTPS or localhost (service workers require a secure context). For example:
-`python -m http.server 8000`
-Then open `http://localhost:8000` in a browser. For installation on Android, deploy the folder to an HTTPS host, open it in Chrome, then use **Add to Home screen**.
+## Deploy
+Upload the contents of this folder to the GitHub repository root. For Vercel select Framework Preset: Other, leave Build Command blank, and set Output Directory to `.`. No environment variables are required.
 
-## Next production steps
-1. Create a backend (Node.js/TypeScript) and store Kite API credentials only as server-side secrets.
-2. Implement Kite Connect OAuth/login, instrument-token lookup and WebSocket market data.
-3. Add verified candle/option-chain ingestion and deterministic signal/risk rules.
-4. Add a persistent database and server-side daily loss lock.
-5. Add Firebase Cloud Messaging for screen-off push alerts.
-6. Paper-trade and validate the strategy before considering broker order placement.
+Serve locally using `python -m http.server 8000`. Service workers require localhost or HTTPS.
 
-Never paste API keys, API secrets, access tokens, passwords or TOTP codes into a chat or client-side code.
+Never commit API keys, access tokens, passwords or TOTP codes to a public repository.
