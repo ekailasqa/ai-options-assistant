@@ -435,12 +435,7 @@
     const backend = $("kiteBackend").value.trim().replace(/\/+$/, "");
     const apiKey = $("kiteApiKey").value.trim();
     if (!validBackendUrl(backend)) { setKiteMessage("Enter a valid HTTPS backend URL (localhost is allowed for development)."); return null; }
-    if (!/^[A-Za-z0-9]{5,64}$/.test(apiKey)) {
-      setKiteMessage("The Kite API key looks invalid. Enter the complete API key from Kite Connect (5–64 letters/numbers only). Do not enter the API secret or access token.");
-      $("zerodhaStatus").textContent = "Not connected";
-      $("kiteReadings").hidden = true;
-      return null;
-    }
+    if (!apiKey || apiKey.length > 128) { setKiteMessage("Enter your Kite API key. Do not enter your API secret or access token."); return null; }
     const settings = {backend, apiKey};
     localStorage.setItem(KITE_SETTINGS_KEY, JSON.stringify(settings));
     return settings;
@@ -450,26 +445,20 @@
     if (!settings) return;
     setKiteMessage("Checking secure backend session…");
     try {
+      const sessionId = sessionStorage.getItem("aiOptionsKiteSessionV8") || "";
+      const headers = { "Accept": "application/json" };
+      if (sessionId) headers.Authorization = "Bearer " + sessionId;
       const response = await fetch(settings.backend + "/api/zerodha/summary", {
-        method:"GET", credentials:"include", headers:{"Accept":"application/json","X-Kite-Api-Key":settings.apiKey}
+        method: "GET", credentials: "omit", headers
       });
       const contentType = response.headers.get("content-type") || "";
-      const responseBody = await response.text();
-      let data;
+      const raw = await response.text();
       if (!contentType.toLowerCase().includes("application/json")) {
-        const preview = responseBody.replace(/\\s+/g, " ").slice(0, 160);
-        throw new Error("Backend returned non-JSON content (HTTP " + response.status + "). " +
-          (preview ? "Response: " + preview : "Empty response") +
-          ". Check that /api/zerodha/summary is routed to your Worker and returns JSON.");
+        throw new Error("Backend returned non-JSON content (HTTP " + response.status + "). Check the Cloudflare Worker deployment and /api/zerodha/summary route.");
       }
-      try {
-        data = JSON.parse(responseBody);
-      } catch {
-        throw new Error("Backend returned malformed JSON (HTTP " + response.status + ").");
-      }
-      if (!response.ok) {
-        throw new Error((data && (data.error || data.message)) || ("Backend returned HTTP " + response.status));
-      }
+      let data;
+      try { data = JSON.parse(raw); } catch { throw new Error("Backend returned invalid JSON (HTTP " + response.status + ")."); }
+      if (!response.ok) throw new Error(data.error || ("Backend returned HTTP " + response.status));
       if (!data.connected) {
         $("zerodhaStatus").textContent = "Not connected";
         setKiteMessage("Backend is reachable, but no authenticated Kite session was found. Select Connect read-only.");
@@ -486,7 +475,7 @@
     } catch (error) {
       $("zerodhaStatus").textContent = "Connection unavailable";
       $("kiteReadings").hidden = true;
-      setKiteMessage("Connection check failed: " + error.message + " If Cloudflare only shows OPTIONS, inspect the preflight CORS response; the Worker must allow origin https://ekailasqa.github.io, method GET and header X-Kite-Api-Key.");
+      setKiteMessage("Could not reach the backend: " + error.message + ". Check your backend URL, CORS and session configuration.");
     }
   }
   function connectKite() {
@@ -497,6 +486,14 @@
     window.location.assign(url);
   }
   function initKite() {
+    // Cloudflare Worker returns the short-lived opaque session ID in the URL fragment.
+    // Store it only in sessionStorage; never put the Kite access token in the browser.
+    const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    const returnedSession = fragment.get("kite_session");
+    if (returnedSession && /^[a-f0-9]{64}$/i.test(returnedSession)) {
+      sessionStorage.setItem("aiOptionsKiteSessionV8", returnedSession);
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
     const settings = readKiteSettings();
     if ($("kiteBackend")) $("kiteBackend").value = settings.backend || "";
     if ($("kiteApiKey")) $("kiteApiKey").value = settings.apiKey || "";
@@ -504,6 +501,7 @@
     $("kiteCheckBtn")?.addEventListener("click", checkKiteConnection);
     $("kiteDisconnectBtn")?.addEventListener("click", () => {
       localStorage.removeItem(KITE_SETTINGS_KEY);
+      sessionStorage.removeItem("aiOptionsKiteSessionV8");
       $("kiteBackend").value = ""; $("kiteApiKey").value = "";
       $("zerodhaStatus").textContent = "Not connected"; $("kiteReadings").hidden = true;
       setKiteMessage("Local connection settings cleared. Revoke the session from your backend/Kite developer console if needed.");

@@ -1,0 +1,329 @@
+/**
+ * AI Trading Assistant — Cloudflare Worker
+ * Zerodha Kite Connect: READ-ONLY endpoints only.
+ *
+ * Required Worker settings:
+ *   Secrets: KITE_API_KEY, KITE_API_SECRET
+ *   Variable: FRONTEND_ORIGIN = https://ekailasqa.github.io
+ *   KV binding: SESSIONS
+ *
+ * Register this exact redirect URL in Zerodha Kite Connect:
+ *   https://ai-trading-backend.ekailaskeshavpatil.workers.dev/auth/zerodha/callback
+ *
+ * This Worker never exposes the API secret or access token to the browser.
+ * It does not implement any order placement/modification/cancellation route.
+ */
+
+const APP_CONFIG = Object.freeze({
+  application: "AI Trading Assistant",
+  version: "0.2.0",
+  broker: "Zerodha",
+  markets: ["NIFTY 50", "SENSEX"],
+  liveMarketData: false,
+  paperTrading: true,
+  realOrdersEnabled: false,
+  capital: 10000,
+  dailyLossLimit: 500,
+  riskPerTrade: 150,
+  maxTradesPerDay: 3
+});
+
+const KITE_API = "https://api.kite.trade";
+const KITE_LOGIN = "https://kite.zerodha.com/connect/login?v=3";
+const STATE_COOKIE = "kite_oauth_state";
+const SESSION_TTL = 60 * 60 * 24;
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const origin = request.headers.get("Origin") || "";
+    const allowedOrigin = env.FRONTEND_ORIGIN || "https://ekailasqa.github.io";
+
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: corsHeaders(origin, allowedOrigin) });
+    }
+
+    try {
+      if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
+        return json({
+          status: "online",
+          application: APP_CONFIG.application,
+          version: APP_CONFIG.version,
+          broker: APP_CONFIG.broker,
+          paperTrading: APP_CONFIG.paperTrading,
+          realOrdersEnabled: APP_CONFIG.realOrdersEnabled,
+          zerodhaRoutes: [
+            "/auth/zerodha/login",
+            "/auth/zerodha/callback",
+            "/api/zerodha/summary",
+            "/api/zerodha/session"
+          ]
+        }, 200, origin, allowedOrigin);
+      }
+
+      if (url.pathname.startsWith("/api/") && !isAllowedOrigin(origin, allowedOrigin)) {
+        return json({ error: "Origin not allowed" }, 403, origin, allowedOrigin);
+      }
+
+      if (request.method === "GET" && url.pathname === "/auth/zerodha/login") {
+        return startLogin(env);
+      }
+
+      if (request.method === "GET" && url.pathname === "/auth/zerodha/callback") {
+        return finishLogin(request, env);
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/zerodha/status") {
+        const session = await getSession(request, env);
+        return json({
+          connected: Boolean(session),
+          broker: "Zerodha",
+          mode: "read_only"
+        }, 200, origin, allowedOrigin);
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/zerodha/summary") {
+        const session = await getSession(request, env);
+        if (!session) {
+          return json({ connected: false, error: "Zerodha session not found. Please connect again." },
+            401, origin, allowedOrigin);
+        }
+
+        const [profile, margins, holdings] = await Promise.all([
+          kiteGet("/user/profile", env, session.accessToken),
+          kiteGet("/user/margins", env, session.accessToken),
+          kiteGet("/portfolio/holdings", env, session.accessToken)
+        ]);
+
+        return json({
+          connected: true,
+          mode: "read_only",
+          profile: profile.data || {},
+          margins: margins.data || {},
+          holdings: holdings.data || [],
+          riskSettings: {
+            capital: APP_CONFIG.capital,
+            dailyLossLimit: APP_CONFIG.dailyLossLimit,
+            riskPerTrade: APP_CONFIG.riskPerTrade,
+            maxTradesPerDay: APP_CONFIG.maxTradesPerDay
+          },
+          paperTrading: true,
+          realOrdersEnabled: false
+        }, 200, origin, allowedOrigin);
+      }
+
+      if (request.method === "DELETE" && url.pathname === "/api/zerodha/session") {
+        const session = await getSession(request, env);
+        if (session) {
+          // Best-effort invalidation at Zerodha; always clear our local session.
+          await fetch(`${KITE_API}/session/token`, {
+            method: "DELETE",
+            headers: {
+              "X-Kite-Version": "3",
+              "Authorization": `token ${env.KITE_API_KEY}:${session.accessToken}`
+            }
+          }).catch(() => {});
+          await env.KITE_SESSIONS.delete(`session:${session.id}`);
+        }
+        return new Response(JSON.stringify({ connected: false, message: "Disconnected" }), {
+          status: 200,
+          headers: {
+            ...corsHeaders(origin, allowedOrigin),
+            "Content-Type": "application/json"
+          }
+        });
+      }
+
+      // Explicitly refuse trading endpoints. This backend is read-only.
+      if (/\/(orders?|trades?|gtt|mf\/orders?)(\/|$)/i.test(url.pathname)) {
+        return json({ error: "Trading actions are disabled. This integration is read-only." },
+          403, origin, allowedOrigin);
+      }
+
+      return json({ error: "Endpoint not found" }, 404, origin, allowedOrigin);
+    } catch (error) {
+      return json({ error: safeError(error) }, 500, origin, allowedOrigin);
+    }
+  }
+};
+
+async function startLogin(env) {
+  requireConfig(env);
+  const state = randomToken();
+  const loginUrl = new URL(KITE_LOGIN);
+  loginUrl.searchParams.set("api_key", env.KITE_API_KEY);
+  // Zerodha returns redirect_params to the registered redirect URL.
+  loginUrl.searchParams.set("redirect_params", new URLSearchParams({ state }).toString());
+
+  return new Response(null, {
+    status: 302,
+    headers: {
+      "Location": loginUrl.toString(),
+      "Set-Cookie": `${STATE_COOKIE}=${state}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600`,
+      "Cache-Control": "no-store"
+    }
+  });
+}
+
+async function finishLogin(request, env) {
+  requireConfig(env);
+  const url = new URL(request.url);
+  const requestToken = url.searchParams.get("request_token");
+  const status = url.searchParams.get("status");
+  const returnedState = url.searchParams.get("state");
+  const cookieState = getCookie(request, STATE_COOKIE);
+
+  if (status !== "success" || !requestToken) {
+    return callbackPage("Zerodha login was not completed. Please return to the app and try again.", false);
+  }
+  if (!cookieState || !returnedState || cookieState !== returnedState) {
+    return callbackPage("Login security check failed. Please start the connection again.", false);
+  }
+
+  const checksum = await sha256(`${env.KITE_API_KEY}${requestToken}${env.KITE_API_SECRET}`);
+  const body = new URLSearchParams({
+    api_key: env.KITE_API_KEY,
+    request_token: requestToken,
+    checksum
+  });
+
+  const response = await fetch(`${KITE_API}/session/token`, {
+    method: "POST",
+    headers: { "X-Kite-Version": "3", "Content-Type": "application/x-www-form-urlencoded" },
+    body
+  });
+  const result = await response.json();
+
+  if (!response.ok || result.status !== "success" || !result.data?.access_token) {
+    return callbackPage("Zerodha token exchange failed. Check your Kite API settings and redirect URL.", false);
+  }
+
+  const id = randomToken();
+  await env.KITE_SESSIONS.put(
+    `session:${id}`,
+    JSON.stringify({
+      accessToken: result.data.access_token,
+      userId: result.data.user_id || "",
+      userName: result.data.user_name || "",
+      createdAt: new Date().toISOString()
+    }),
+    { expirationTtl: SESSION_TTL }
+  );
+
+  const frontend = env.FRONTEND_URL || "https://ekailasqa.github.io/ai-options-assistant/";
+  // The opaque, short-lived session ID is delivered in the URL fragment.
+  // Fragments are not sent to web servers or referrers. The frontend should
+  // move it to sessionStorage and send it as Authorization: Bearer <id>.
+  const redirect = `${frontend.replace(/#.*$/, "")}#kite_session=${encodeURIComponent(id)}`;
+  return new Response(successHtml(redirect), {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Set-Cookie": clearCookie(STATE_COOKIE)
+    }
+  });
+}
+
+async function getSession(request, env) {
+  if (!env.KITE_SESSIONS) throw new Error("Cloudflare KV binding KITE_SESSIONS is missing.");
+  const authorization = request.headers.get("Authorization") || "";
+  const match = authorization.match(/^Bearer ([a-f0-9]{64})$/i);
+  const id = match ? match[1] : "";
+  if (!id) return null;
+  const raw = await env.KITE_SESSIONS.get(`session:${id}`);
+  if (!raw) return null;
+  return { id, ...JSON.parse(raw) };
+}
+
+async function kiteGet(path, env, accessToken) {
+  const response = await fetch(`${KITE_API}${path}`, {
+    headers: {
+      "X-Kite-Version": "3",
+      "Authorization": `token ${env.KITE_API_KEY}:${accessToken}`
+    }
+  });
+  const result = await response.json();
+  if (!response.ok || result.status !== "success") {
+    const message = result.message || "Kite API request failed";
+    throw new Error(message);
+  }
+  return result;
+}
+
+function requireConfig(env) {
+  if (!env.KITE_API_KEY || !env.KITE_API_SECRET) {
+    throw new Error("Missing KITE_API_KEY or KITE_API_SECRET Worker secret.");
+  }
+  if (!env.KITE_SESSIONS) throw new Error("Cloudflare KV binding KITE_SESSIONS is missing.");
+}
+
+function corsHeaders(origin, allowedOrigin) {
+  const permitted = isAllowedOrigin(origin, allowedOrigin);
+  return {
+    "Access-Control-Allow-Origin": permitted ? origin : allowedOrigin,
+    "Access-Control-Allow-Credentials": "true",
+    "Access-Control-Allow-Methods": "GET, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Vary": "Origin"
+  };
+}
+
+function isAllowedOrigin(origin, allowedOrigin) {
+  return !origin || origin === allowedOrigin;
+}
+
+function json(data, status, origin, allowedOrigin, extra = {}) {
+  return new Response(JSON.stringify(data, null, 2), {
+    status,
+    headers: {
+      ...corsHeaders(origin, allowedOrigin),
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...extra
+    }
+  });
+}
+
+function getCookie(request, name) {
+  const cookie = request.headers.get("Cookie") || "";
+  const item = cookie.split(";").map(v => v.trim()).find(v => v.startsWith(`${name}=`));
+  return item ? decodeURIComponent(item.slice(name.length + 1)) : "";
+}
+
+function clearCookie(name) {
+  return `${name}=; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=0`;
+}
+
+function randomToken() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function sha256(value) {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function callbackPage(message, success) {
+  return new Response(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Zerodha connection</title></head><body style="font-family:Arial,sans-serif;background:#101827;color:#fff;padding:32px"><h2>${success ? "Connected" : "Connection not completed"}</h2><p>${message}</p></body></html>`, {
+    status: 200,
+    headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }
+  });
+}
+
+function successHtml(redirect) {
+  const safeRedirect = JSON.stringify(redirect);
+  return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Zerodha connected</title></head><body style="font-family:Arial,sans-serif;background:#101827;color:#fff;padding:32px"><h2>Zerodha connected successfully</h2><p>Your read-only session is ready. Returning to the AI Trading Assistant…</p><script>setTimeout(()=>location.replace(${safeRedirect}),1200)</script><p><a style="color:#8ab4ff" href=${safeRedirect}>Return to app</a></p></body></html>`;
+}
+
+function safeError(error) {
+  const message = String(error?.message || "Unexpected backend error");
+  // Do not send tokens, secrets, or raw upstream response bodies to the browser.
+  if (/secret|access.?token|request.?token|checksum/i.test(message)) {
+    return "Zerodha connection error. Check Worker secrets and Kite settings.";
+  }
+  return message.slice(0, 180);
+}

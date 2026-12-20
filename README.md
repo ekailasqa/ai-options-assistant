@@ -39,17 +39,3 @@ The Worker should use the configured `KITE_SESSIONS` KV binding for server-side 
 
 ## Safety
 Paper trading remains enabled. Real order placement is disabled. This frontend does not store your API secret or access token. Keep all credentials private.
-
-
-## V8.1 connection diagnostics
-
-The frontend now validates that the Kite API key is a complete alphanumeric value (5–64 characters) and reports non-JSON backend responses explicitly instead of showing a misleading JSON parse error.
-
-For the Cloudflare Worker, confirm that:
-- `GET /api/zerodha/summary` returns JSON with `Content-Type: application/json`.
-- The response includes `Access-Control-Allow-Origin: https://ekailasqa.github.io`.
-- The OPTIONS preflight allows `GET` and the `X-Kite-Api-Key` request header.
-- The callback exchanges the one-time `request_token` with Kite, then stores the resulting access token/session in the configured KV namespace.
-- The summary route validates that stored session with Kite before returning `{"connected": true, ...}`.
-
-A successful HTTP 200 from `/auth/zerodha/callback` only proves that the callback handler ran. It does not, by itself, prove that the Kite token exchange and KV persistence succeeded.
