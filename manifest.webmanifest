@@ -1,8 +1,7 @@
-
 {
-  "name": "AI Options Assistant - Paper Trading",
-  "short_name": "AI Options",
-  "description": "Paper trading, risk tracking and local chart screenshot journal.",
+  "name": "AI Trading Assistant V8 - Paper Trading",
+  "short_name": "AI Trading V8",
+  "description": "Paper trading, performance analytics, daily reports and secure read-only broker connection setup.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

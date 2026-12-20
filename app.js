@@ -4,7 +4,7 @@
 
   const DAILY_LIMIT = 500;
   const MAX_TRADES = 3;
-  const STORAGE_KEY = "paperTradeHistoryV6";
+  const STORAGE_KEY = "paperTradeHistoryV8";
   const IMAGE_DB = "aiOptionsAssistantV6";
   const MAX_IMAGES = 12;
   const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -47,7 +47,7 @@
       }
 
       // Migrate the original V3 history key without deleting the old copy.
-      for (const oldKey of ["paperTradeHistoryV5", "paperTradeHistoryV4", "paperTradeHistoryV3"]) {
+      for (const oldKey of ["paperTradeHistoryV6", "paperTradeHistoryV5", "paperTradeHistoryV4", "paperTradeHistoryV3"]) {
         const previous = localStorage.getItem(oldKey);
         if (previous !== null) {
           const data = JSON.parse(previous);
@@ -155,6 +155,51 @@
     $("todayLabel").textContent = today();
 
     renderHistory();
+    renderAnalytics();
+  }
+
+  function renderAnalytics() {
+    const count = trades.length;
+    const winners = trades.filter(t => Number(t.pnl) > 0);
+    const losers = trades.filter(t => Number(t.pnl) < 0);
+    const grossProfit = winners.reduce((s,t) => s + Number(t.pnl), 0);
+    const grossLoss = Math.abs(losers.reduce((s,t) => s + Number(t.pnl), 0));
+    const net = grossProfit - grossLoss;
+    const rate = count ? winners.length / count * 100 : 0;
+    const put = (id, value, cls) => { const el = $(id); if (el) { el.textContent = value; if (cls) el.className = cls; } };
+    put("allTrades", String(count));
+    put("winRate", rate.toFixed(1) + "%");
+    put("netPnl", (net < 0 ? "−" : net > 0 ? "+" : "") + money(net), net < 0 ? "negative" : net > 0 ? "positive" : "");
+    put("grossProfit", "+" + money(grossProfit), "positive");
+    put("grossLoss", "−" + money(grossLoss), "negative");
+    put("profitFactor", grossLoss ? (grossProfit / grossLoss).toFixed(2) : grossProfit ? "∞" : "—");
+    renderDailyReports();
+  }
+
+  function dailyRows() {
+    return [...new Set(trades.map(t => t.date))].sort().reverse().map(date => {
+      const day = trades.filter(t => t.date === date);
+      const wins = day.filter(t => Number(t.pnl) > 0);
+      const profit = wins.reduce((s,t) => s + Number(t.pnl), 0);
+      const loss = Math.abs(day.filter(t => Number(t.pnl) < 0).reduce((s,t) => s + Number(t.pnl), 0));
+      return {date, count:day.length, wins:wins.length, rate:day.length ? wins.length/day.length*100 : 0, profit, loss, net:profit-loss};
+    });
+  }
+
+  function renderDailyReports() {
+    const body = $("dailyReports"); if (!body) return;
+    body.replaceChildren();
+    const rows = dailyRows();
+    if (!rows.length) { const tr=document.createElement("tr"), td=document.createElement("td"); td.colSpan=6; td.textContent="No report data yet."; tr.append(td); body.append(tr); return; }
+    rows.forEach(r => {
+      const tr=document.createElement("tr");
+      [r.date,String(r.count),r.rate.toFixed(1)+"%",money(r.profit),money(r.loss),(r.net<0?"−":r.net>0?"+":"")+money(r.net)].forEach((v,i)=>{
+        const td=document.createElement("td"); td.textContent=v;
+        if(i===5) td.className=r.net<0?"negative":r.net>0?"positive":"";
+        tr.append(td);
+      });
+      body.append(tr);
+    });
   }
 
   function renderHistory() {
@@ -178,13 +223,14 @@
       row.className = "trade";
 
       const info = document.createElement("span");
+      const detail = [trade.symbol, trade.side, trade.quantity ? "Qty " + trade.quantity : ""].filter(Boolean).join(" · ");
       info.textContent =
         trade.date + " · " +
         new Date(trade.createdAt).toLocaleTimeString("en-IN", {
           hour: "2-digit",
           minute: "2-digit",
           timeZone: TIMEZONE
-        });
+        }) + (detail ? " · " + detail : "");
 
       const amount = document.createElement("b");
       amount.textContent =
@@ -229,10 +275,22 @@
       return;
     }
 
+    const plannedRisk = Number($("tradeRisk")?.value || 150);
+    if (!Number.isFinite(plannedRisk) || plannedRisk < 0 || plannedRisk > 150) {
+      alert("Planned risk must be between ₹0 and ₹150."); return;
+    }
+    const optionalNumber = id => {
+      const raw = $(id)?.value.trim() || "";
+      if (!raw) return null;
+      const n = Number(raw);
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    };
     trades.push({
-      id: newId(),
-      date: today(),
-      pnl: Math.round(value * 100) / 100,
+      id: newId(), date: today(), pnl: Math.round(value * 100) / 100,
+      symbol: $("tradeSymbol")?.value.trim().slice(0,40) || "",
+      side: $("tradeSide")?.value || "",
+      entry: optionalNumber("tradeEntry"), exit: optionalNumber("tradeExit"),
+      quantity: optionalNumber("tradeQty"), plannedRisk: Math.round(plannedRisk * 100) / 100,
       createdAt: new Date().toISOString()
     });
 
@@ -242,6 +300,9 @@
     }
 
     field.value = "";
+    ["tradeSymbol","tradeEntry","tradeExit","tradeQty"].forEach(id => { if ($(id)) $(id).value = ""; });
+    if ($("tradeSide")) $("tradeSide").value = "";
+    if ($("tradeRisk")) $("tradeRisk").value = "150";
     render();
   }
 
@@ -352,7 +413,83 @@
   }
 
 
-  // V6 screenshot journal: IndexedDB keeps image blobs out of localStorage.
+
+  // Zerodha integration is deliberately backend-mediated. Browser never receives Kite API secret/access token.
+  const KITE_SETTINGS_KEY = "aiOptionsKiteReadOnlySettingsV8";
+  function readKiteSettings() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(KITE_SETTINGS_KEY) || "{}");
+      return { backend: saved.backend || "https://ai-trading-backend.ekailaskeshavpatil.workers.dev", apiKey: saved.apiKey || "" };
+    } catch {
+      return { backend: "https://ai-trading-backend.ekailaskeshavpatil.workers.dev", apiKey: "" };
+    }
+  }
+  function setKiteMessage(message) { if ($("kiteMessage")) $("kiteMessage").textContent = message; }
+  function validBackendUrl(value) {
+    try {
+      const u = new URL(value);
+      return u.protocol === "https:" || ["localhost","127.0.0.1"].includes(u.hostname);
+    } catch { return false; }
+  }
+  function saveKiteSettings() {
+    const backend = $("kiteBackend").value.trim().replace(/\/+$/, "");
+    const apiKey = $("kiteApiKey").value.trim();
+    if (!validBackendUrl(backend)) { setKiteMessage("Enter a valid HTTPS backend URL (localhost is allowed for development)."); return null; }
+    if (!apiKey || apiKey.length > 128) { setKiteMessage("Enter your Kite API key. Do not enter your API secret or access token."); return null; }
+    const settings = {backend, apiKey};
+    localStorage.setItem(KITE_SETTINGS_KEY, JSON.stringify(settings));
+    return settings;
+  }
+  async function checkKiteConnection() {
+    const settings = saveKiteSettings();
+    if (!settings) return;
+    setKiteMessage("Checking secure backend session…");
+    try {
+      const response = await fetch(settings.backend + "/api/zerodha/summary", {
+        method:"GET", credentials:"include", headers:{"Accept":"application/json","X-Kite-Api-Key":settings.apiKey}
+      });
+      if (!response.ok) throw new Error("Backend returned HTTP " + response.status);
+      const data = await response.json();
+      if (!data.connected) {
+        $("zerodhaStatus").textContent = "Not connected";
+        setKiteMessage("Backend is reachable, but no authenticated Kite session was found. Select Connect read-only.");
+        $("kiteReadings").hidden = true; return;
+      }
+      $("zerodhaStatus").textContent = "Connected · read-only";
+      const profile = data.profile || {};
+      const holdings = Array.isArray(data.holdings) ? data.holdings.length : Number(data.holdings_count || 0);
+      const positions = Array.isArray(data.positions) ? data.positions.length : Number(data.positions_count || 0);
+      $("kiteReadings").hidden = false;
+      $("kiteReadings").textContent = "Account: " + (profile.user_name || profile.user_id || "Verified") +
+        " · Holdings: " + holdings + " · Positions: " + positions;
+      setKiteMessage("Read-only account summary retrieved. No orders or account changes were requested.");
+    } catch (error) {
+      $("zerodhaStatus").textContent = "Connection unavailable";
+      $("kiteReadings").hidden = true;
+      setKiteMessage("Could not reach the backend: " + error.message + ". Check your backend URL, CORS and session configuration.");
+    }
+  }
+  function connectKite() {
+    const settings = saveKiteSettings();
+    if (!settings) return;
+    // Backend creates the Kite login URL and owns request_token/API-secret exchange.
+    const url = settings.backend + "/auth/zerodha/login?api_key=" + encodeURIComponent(settings.apiKey) + "&mode=read_only";
+    window.location.assign(url);
+  }
+  function initKite() {
+    const settings = readKiteSettings();
+    if ($("kiteBackend")) $("kiteBackend").value = settings.backend || "";
+    if ($("kiteApiKey")) $("kiteApiKey").value = settings.apiKey || "";
+    $("kiteConnectBtn")?.addEventListener("click", connectKite);
+    $("kiteCheckBtn")?.addEventListener("click", checkKiteConnection);
+    $("kiteDisconnectBtn")?.addEventListener("click", () => {
+      localStorage.removeItem(KITE_SETTINGS_KEY);
+      $("kiteBackend").value = ""; $("kiteApiKey").value = "";
+      $("zerodhaStatus").textContent = "Not connected"; $("kiteReadings").hidden = true;
+      setKiteMessage("Local connection settings cleared. Revoke the session from your backend/Kite developer console if needed.");
+    });
+  }
+  // V8 screenshot journal: IndexedDB keeps image blobs out of localStorage.
   function imageDb() {
     return new Promise((resolve, reject) => {
       const request = indexedDB.open(IMAGE_DB, 1);
@@ -409,12 +546,19 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   function exportCsv() {
-    const rows = [["date","pnl_inr","created_at"], ...trades.map(t => [t.date,t.pnl,t.createdAt])];
-    const csv = rows.map(row => row.map(v => `"${String(v).replaceAll('"','""')}"`).join(",")).join("\\r\\n");
-    downloadFile(new Blob([csv], {type:"text/csv;charset=utf-8"}), "ai-options-paper-trades-v6.csv");
+    const rows = [["date","symbol","side","entry","exit","quantity","planned_risk_inr","pnl_inr","created_at"], ...trades.map(t => [t.date,t.symbol||"",t.side||"",t.entry??"",t.exit??"",t.quantity??"",t.plannedRisk??150,t.pnl,t.createdAt])];
+    const csv = rows.map(row => row.map(v => `"${String(v).replaceAll('"','""')}"`).join(",")).join("\r\n");
+    downloadFile(new Blob([csv], {type:"text/csv;charset=utf-8"}), "ai-options-paper-trades-v8.csv");
   }
+  function exportDailyCsv() {
+    const rows = [["date","trades","wins","win_rate_pct","gross_profit_inr","gross_loss_inr","net_pnl_inr"],
+      ...dailyRows().map(r => [r.date,r.count,r.wins,r.rate.toFixed(2),r.profit.toFixed(2),r.loss.toFixed(2),r.net.toFixed(2)])];
+    const csv = rows.map(row => row.map(v => `"${String(v).replaceAll('"','""')}"`).join(",")).join("\r\n");
+    downloadFile(new Blob([csv], {type:"text/csv;charset=utf-8"}), "ai-options-daily-reports-v8.csv");
+  }
+
   function backupTrades() {
-    downloadFile(new Blob([JSON.stringify({version:6,exportedAt:new Date().toISOString(),trades},null,2)], {type:"application/json"}), "ai-options-assistant-backup-v6.json");
+    downloadFile(new Blob([JSON.stringify({version:8,exportedAt:new Date().toISOString(),trades},null,2)], {type:"application/json"}), "ai-options-assistant-backup-v8.json");
   }
   async function restoreTrades(file) {
     if (!file) return;
@@ -423,12 +567,13 @@
       if (!Array.isArray(data.trades)) throw new Error("Invalid backup format");
       if (!confirm(`Replace current trade history with ${data.trades.length} entries?`)) return;
       const old = trades;
-      trades = data.trades.filter(t => t && t.date && Number.isFinite(Number(t.pnl))).map(t => ({id:String(t.id||newId()),date:String(t.date),pnl:Number(t.pnl),createdAt:t.createdAt||new Date().toISOString()}));
+      trades = data.trades.filter(t => t && t.date && Number.isFinite(Number(t.pnl))).map(t => ({...t,id:String(t.id||newId()),date:String(t.date),pnl:Number(t.pnl),plannedRisk:Number(t.plannedRisk ?? 150),createdAt:t.createdAt||new Date().toISOString()}));
       if (!save()) trades = old;
       render();
     } catch(e) { alert("Restore failed: " + e.message); }
     $("restoreFile").value = "";
   }
+  $("dailyCsvBtn")?.addEventListener("click", exportDailyCsv);
   $("imageInput")?.addEventListener("change", e => addImages(e.target.files));
   $("exportBtn")?.addEventListener("click", exportCsv);
   $("backupBtn")?.addEventListener("click", backupTrades);
@@ -437,6 +582,7 @@
   render();
   updateMarket();
   renderImages();
+  initKite();
 
   setInterval(() => {
     render();

@@ -1,11 +1,36 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#101827"><title>AI Options Assistant V6</title><link rel="manifest" href="manifest.webmanifest"><link rel="stylesheet" href="styles.css"></head>
-<body><div class="app-shell"><header class="app-header"><div class="brand-lockup"><div class="brand-icon" aria-hidden="true">⌁</div><div><div class="eyebrow">PAPER TRADING · INDIA</div><h1>AI Trading Assistant</h1><p class="header-subtitle">A calmer, clearer workspace for disciplined practice.</p></div></div><span class="pill"><i></i> Demo mode · V6</span></header><main>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#101827"><title>AI Options Assistant V8</title><link rel="manifest" href="manifest.webmanifest"><link rel="stylesheet" href="styles.css"></head>
+<body><div class="app-shell"><header class="app-header"><div class="brand-lockup"><div class="brand-icon" aria-hidden="true">⌁</div><div><div class="eyebrow">PAPER TRADING · INDIA</div><h1>AI Trading Assistant</h1><p class="header-subtitle">A calmer, clearer workspace for disciplined practice.</p></div></div><span class="pill"><i></i> Paper mode · V8</span></header><main>
 <section class="hero-card"><div class="hero-copy"><span class="hero-kicker">TRADE SMARTER</span><h2>Plan the trade.<br><em>Protect the capital.</em></h2><p>Track paper P&amp;L, review your charts and keep risk visible before every decision.</p><div class="hero-tags"><span>01 · Observe</span><span>02 · Validate</span><span>03 · Protect</span></div></div><img class="hero-art" src="market-hero.svg" alt="Abstract rising market chart illustration"></section>
 <section class="metrics"><article>Trading capital<strong>₹10,000</strong></article><article>Daily loss limit<strong class="red">₹500</strong></article><article>Risk / trade<strong>₹150</strong></article></section>
+
+<section class="panel" id="performancePanel"><h2>Performance analytics <small>All recorded paper trades</small></h2>
+<div class="stats-grid">
+  <article><span>Total trades</span><strong id="allTrades">0</strong></article>
+  <article><span>Win rate</span><strong id="winRate">0%</strong></article>
+  <article><span>Net P&amp;L</span><strong id="netPnl">₹0</strong></article>
+  <article><span>Gross profit</span><strong id="grossProfit">₹0</strong></article>
+  <article><span>Gross loss</span><strong id="grossLoss">₹0</strong></article>
+  <article><span>Profit factor</span><strong id="profitFactor">—</strong></article>
+</div>
+</section>
 <section class="panel"><h2>Market monitor <small id="marketStatus"></small></h2><div class="market"><b>NIFTY 50</b><span>WAIT</span><small>Options · CE / PE</small></div><div class="market"><b>SENSEX</b><span>WAIT</span><small>Options · CE / PE</small></div><p class="muted">No live market feed is connected. WAIT is a placeholder, not a trading recommendation.</p></section>
-<section class="panel"><h2>Paper-trade risk tracker <small id="todayLabel"></small></h2><div class="loss"><strong id="lossValue">₹0</strong><span>net realised paper P&amp;L</span></div><div class="meter"><div id="lossMeter"></div></div><p id="lossRemaining" class="muted">₹500 daily loss capacity remaining</p><p id="tradeCount" class="muted"></p><p id="limitStatus" class="muted"></p><label for="paperLoss">Record one paper-trade P&amp;L (₹)</label><div class="entry"><input id="paperLoss" type="number" step="0.01" inputmode="decimal" placeholder="e.g. -120"><button id="recordBtn">Record</button></div><p class="muted">Negative = loss; positive = profit. Maximum 3 entries per Indian trading day.</p><button class="secondary" id="resetBtn">Clear today's entries</button><p class="muted">Local paper-trading prototype only. It does not read Zerodha positions or enforce broker-side limits.</p></section>
+<section class="panel"><h2>Paper-trade risk tracker <small id="todayLabel"></small></h2><div class="loss"><strong id="lossValue">₹0</strong><span>net realised paper P&amp;L</span></div><div class="meter"><div id="lossMeter"></div></div><p id="lossRemaining" class="muted">₹500 daily loss capacity remaining</p><p id="tradeCount" class="muted"></p><p id="limitStatus" class="muted"></p><label for="paperLoss">Record one paper-trade P&amp;L (₹)</label><div class="entry"><input id="paperLoss" type="number" step="0.01" inputmode="decimal" placeholder="e.g. -120"><button id="recordBtn">Record</button></div><div class="trade-detail-grid">
+<div class="field"><label for="tradeSymbol">Symbol / instrument (optional)</label><input id="tradeSymbol" maxlength="40" placeholder="e.g. NIFTY 50"></div>
+<div class="field"><label for="tradeSide">Direction</label><select id="tradeSide"><option value="">Not specified</option><option>CE</option><option>PE</option><option>Equity</option><option>Other</option></select></div>
+<div class="field"><label for="tradeEntry">Entry price (optional)</label><input id="tradeEntry" type="number" min="0" step="0.05" placeholder="0.00"></div>
+<div class="field"><label for="tradeExit">Exit price (optional)</label><input id="tradeExit" type="number" min="0" step="0.05" placeholder="0.00"></div>
+<div class="field"><label for="tradeQty">Quantity (optional)</label><input id="tradeQty" type="number" min="1" step="1" placeholder="1"></div>
+<div class="field"><label for="tradeRisk">Planned risk (₹, max 150)</label><input id="tradeRisk" type="number" min="0" max="150" step="0.01" value="150"></div>
+</div>
+<p class="muted">Negative = loss; positive = profit. Maximum 3 entries per Indian trading day. Planned risk is recorded separately from realised P&amp;L.</p><button class="secondary" id="resetBtn">Clear today's entries</button><p class="muted">Local paper-trading prototype only. It does not read Zerodha positions or enforce broker-side limits.</p></section>
 <section class="panel"><h2>Trade history <small id="historyCount"></small></h2><div id="historyList"></div></section>
+
+<section class="panel" id="reportsPanel"><h2>Daily reports <small>Indian market dates</small></h2>
+<p class="muted">Daily win/loss breakdown calculated from your saved paper-trade history.</p>
+<div class="table-wrap"><table class="report-table"><thead><tr><th>Date</th><th>Trades</th><th>Win rate</th><th>Profit</th><th>Loss</th><th>Net P&amp;L</th></tr></thead><tbody id="dailyReports"><tr><td colspan="6">No report data yet.</td></tr></tbody></table></div>
+<div class="button-row"><button class="secondary" id="dailyCsvBtn">Export daily report CSV</button></div>
+</section>
 <section class="panel"><h2>Chart &amp; trade screenshot journal <small id="imageCount">0 images</small></h2>
 <p class="muted">Save chart screenshots locally in this browser. Images are not sent to an AI service or uploaded to a server.</p>
 <label class="upload-zone" for="imageInput"><strong>＋ Choose screenshots</strong><small>PNG, JPG, WEBP · up to 10 MB each · max 12 images</small></label>
@@ -14,5 +39,15 @@
 </section>
 <section class="panel"><h2>Trade history tools</h2><div class="button-row"><button class="secondary" id="exportBtn">Export CSV</button><button class="secondary" id="backupBtn">Download backup</button><label class="file-button secondary" for="restoreFile">Restore backup</label><input id="restoreFile" type="file" accept="application/json,.json" hidden></div></section>
 <section class="panel"><h2>Signal checklist</h2><ul><li>EMA 9 / 21 trend alignment</li><li>Price relative to VWAP</li><li>RSI momentum confirmation</li><li>Volume / breakout confirmation</li><li>Option liquidity and spread check</li><li>Stop-loss fits the ₹150 planned risk</li></ul><p class="muted">Current decision: NO TRADE. No live signals are connected.</p></section>
+
+<section class="panel" id="zerodhaPanel"><h2>Zerodha Kite Connect <small>Read-only setup</small></h2>
+<div class="connection-state"><span class="state-dot"></span><strong id="zerodhaStatus">Not connected</strong></div>
+<p class="muted">Connect through your own HTTPS backend. This GitHub Pages app will never store your Kite API secret, access token or TOTP. V8 only requests profile, holdings and positions; no order-placement controls are included.</p>
+<div class="field"><label for="kiteBackend">Your secure backend URL (HTTPS)</label><input id="kiteBackend" type="url" value="https://ai-trading-backend.ekailaskeshavpatil.workers.dev" placeholder="https://your-backend.example.com"></div>
+<div class="field"><label for="kiteApiKey">Kite API key (not API secret)</label><input id="kiteApiKey" type="text" autocomplete="off" placeholder="Enter public API key"></div>
+<div class="button-row"><button class="primary" id="kiteConnectBtn">Connect read-only</button><button class="secondary" id="kiteCheckBtn">Check connection</button><button class="secondary" id="kiteDisconnectBtn">Clear settings</button></div>
+<p id="kiteMessage" class="muted">Backend not configured. See README for the required secure backend contract.</p>
+<div id="kiteReadings" class="kite-readings" hidden></div>
+</section>
 <section class="panel"><h2>Notifications</h2><button id="notifyBtn">Enable notifications</button><p id="notifyStatus" class="muted">Notifications not enabled.</p></section>
-</main><footer><span class="footer-mark">AI</span> V6 · Paper trading only · Not connected to Zerodha · Not investment advice</footer></div><script src="app.js"></script></body></html>
+</main><footer><span class="footer-mark">AI</span> V8 · Paper trading + read-only broker setup · Not connected to Zerodha · Not investment advice</footer></div><script src="app.js"></script></body></html>

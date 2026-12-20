@@ -1,20 +1,41 @@
-# AI Options Assistant V6
+# AI Trading Assistant V8 — Cloudflare Worker edition
 
-Mobile-first installable PWA for local paper-trading practice.
+## Files
+Upload the contents of this folder to the root of the GitHub Pages repository, replacing the existing frontend files:
+- `index.html`
+- `app.js`
+- `styles.css`
+- `sw.js`
+- `manifest.webmanifest`
+- `market-hero.svg`
+- `icon-192.png`
+- `icon-512.png`
 
-## V6 changes
-- V6 dashboard branding and refreshed mobile screenshot journal.
-- Upload, preview and delete PNG/JPG/WEBP chart screenshots using IndexedDB in the current browser. Maximum 12 images, 10 MB each. Images are not sent to a server.
-- CSV export, JSON trade-history backup and restore.
-- Service-worker cache version changed to V6 so deployed clients fetch updated assets.
-- Existing V3 paper-trade storage key is retained for compatibility.
+## Deploy on GitHub Pages (mobile)
+1. Open the repository in Chrome.
+2. Choose **Add file → Upload files**.
+3. Upload the files above (not the containing folder).
+4. Commit to the branch used by GitHub Pages (usually `main`).
+5. Wait for the Pages deployment to finish.
+6. Reopen the website and refresh. If it still shows V6, clear the site's cached data/service worker or open in an Incognito tab.
 
-## Limitations
-No live market feed, option chain, OI, PCR, indicator engine, AI signals, Zerodha/Kite integration, broker-side risk lock, real orders or background push alerts. WAIT is a placeholder, not a trade recommendation. Trades and screenshots are local to this browser; clear site data may delete them. JSON backup includes trade history only, not screenshots.
+## Zerodha read-only connection
+The Zerodha panel is included near the bottom of the page. The backend URL is prefilled:
+`https://ai-trading-backend.ekailaskeshavpatil.workers.dev`
 
-## Deploy
-Upload the contents of this folder to the GitHub repository root. For Vercel select Framework Preset: Other, leave Build Command blank, and set Output Directory to `.`. No environment variables are required.
+Enter only your public Kite API key in the frontend panel. Never enter the API secret or access token in the website. Those belong only in Cloudflare Worker Secrets:
+- `KITE_API_KEY`
+- `KITE_API_SECRET`
 
-Serve locally using `python -m http.server 8000`. Service workers require localhost or HTTPS.
+The Cloudflare Worker must implement:
+- `GET /auth/zerodha/login?api_key=...&mode=read_only`
+- `GET /auth/zerodha/callback`
+- `GET /api/zerodha/status`
+- `GET /api/zerodha/summary`
+- `DELETE /api/zerodha/session`
 
-Never commit API keys, access tokens, passwords or TOTP codes to a public repository.
+The Worker should use the configured `KITE_SESSIONS` KV binding for server-side session storage and strict CORS for:
+`https://ekailasqa.github.io`
+
+## Safety
+Paper trading remains enabled. Real order placement is disabled. This frontend does not store your API secret or access token. Keep all credentials private.
