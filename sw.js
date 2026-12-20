@@ -1,7 +1,7 @@
 
-const CACHE = "ai-options-assistant-v3";
+const CACHE_NAME = "ai-options-assistant-v3";
 
-const ASSETS = [
+const FILES_TO_CACHE = [
   "./",
   "./index.html",
   "./styles.css",
@@ -9,36 +9,50 @@ const ASSETS = [
   "./manifest.webmanifest"
 ];
 
-self.addEventListener("install", event => {
+self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE).then(cache => cache.addAll(ASSETS))
+    caches.open(CACHE_NAME).then((cache) => {
+      return cache.addAll(FILES_TO_CACHE);
+    })
   );
+
   self.skipWaiting();
 });
 
-self.addEventListener("activate", event => {
+self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then(keys =>
-      Promise.all(
-        keys
-          .filter(key => key !== CACHE)
-          .map(key => caches.delete(key))
-      )
-    )
+    caches.keys().then((cacheNames) => {
+      return Promise.all(
+        cacheNames
+          .filter((name) => name !== CACHE_NAME)
+          .map((name) => caches.delete(name))
+      );
+    })
   );
+
   self.clients.claim();
 });
 
-self.addEventListener("fetch", event => {
+self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
 
   event.respondWith(
-    caches.open(CACHE).then(async cache => {
-      const cached = await cache.match(event.request);
+    fetch(event.request)
+      .then((response) => {
+        if (response && response.status === 200) {
+          const responseCopy = response.clone();
 
-      if (cached) return cached;
+          caches.open(CACHE_NAME).then((cache) => {
+            cache.put(event.request, responseCopy);
+          });
+        }
 
-      return fetch(event.request);
-    })
+        return response;
+      })
+      .catch(() => {
+        return caches.match(event.request).then((cachedResponse) => {
+          return cachedResponse || caches.match("./index.html");
+        });
+      })
   );
 });
