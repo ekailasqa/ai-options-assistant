@@ -1,13 +1,22 @@
 
+/* ==========================================
+   AI OPTIONS TRADING ASSISTANT
+   PAPER TRADING - INDIA
+   ========================================== */
+
+// CONFIGURATION
 const DAILY_LIMIT = 500;
 const INDIA_TIMEZONE = "Asia/Kolkata";
+const STORAGE_PREFIX = "paperRealised:";
 
 let todayKey = getIndiaDateKey();
 let realised = loadToday();
 let recordBusy = false;
 
-const fmt = n =>
-  "₹" + Math.abs(n).toLocaleString("en-IN");
+
+// ==========================================
+// DATE MANAGEMENT
+// ==========================================
 
 function getIndiaDateKey() {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -17,30 +26,42 @@ function getIndiaDateKey() {
     day: "2-digit"
   }).formatToParts(new Date());
 
-  const get = type => parts.find(p => p.type === type).value;
+  const get = type =>
+    parts.find(p => p.type === type).value;
 
   return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
 function storageKey() {
-  return "paperRealised:" + todayKey;
+  return STORAGE_PREFIX + todayKey;
 }
 
 function loadToday() {
   try {
     const saved = localStorage.getItem(storageKey());
-    const value = saved === null ? 0 : Number(saved);
+
+    if (saved === null) return 0;
+
+    const value = Number(saved);
+
     return Number.isFinite(value) ? value : 0;
-  } catch {
+
+  } catch (error) {
+    console.error("Storage read error:", error);
     return 0;
   }
 }
 
 function saveToday() {
   try {
-    localStorage.setItem(storageKey(), String(realised));
-  } catch {
-    console.warn("Could not save paper-trading data.");
+    localStorage.setItem(
+      storageKey(),
+      String(realised)
+    );
+
+  } catch (error) {
+    console.error("Storage save error:", error);
+    alert("Unable to save data in browser storage.");
   }
 }
 
@@ -53,126 +74,320 @@ function checkNewDay() {
   }
 }
 
-function updateRisk() {
-  checkNewDay();
-  saveToday();
 
-  const lossValue = document.getElementById("lossValue");
-  const lossMeter = document.getElementById("lossMeter");
-  const lossRemaining = document.getElementById("lossRemaining");
-  const recordBtn = document.getElementById("recordBtn");
+// ==========================================
+// FORMATTING
+// ==========================================
 
-  const loss = Math.max(0, -realised);
-  const remaining = Math.max(0, DAILY_LIMIT - loss);
-  const locked = loss >= DAILY_LIMIT;
-
-  lossValue.textContent =
-    (realised < 0 ? "−" : "") + fmt(realised);
-
-  lossMeter.style.width =
-    Math.min(100, loss / DAILY_LIMIT * 100) + "%";
-
-  lossRemaining.textContent = locked
-    ? "Daily paper loss limit reached. Stop paper trading for today."
-    : fmt(remaining) + " daily loss capacity remaining";
-
-  recordBtn.disabled = locked || recordBusy;
-  recordBtn.textContent = locked ? "Daily limit reached" : "Record";
+function fmt(number) {
+  return "₹" +
+    Math.abs(number).toLocaleString("en-IN");
 }
 
-const recordBtn = document.getElementById("recordBtn");
+
+// ==========================================
+// DAILY RISK MANAGEMENT
+// ==========================================
+
+function updateRisk() {
+
+  checkNewDay();
+
+  saveToday();
+
+  const lossValue =
+    document.getElementById("lossValue");
+
+  const lossMeter =
+    document.getElementById("lossMeter");
+
+  const lossRemaining =
+    document.getElementById("lossRemaining");
+
+  const recordBtn =
+    document.getElementById("recordBtn");
+
+  const loss = Math.max(0, -realised);
+
+  const remaining = Math.max(
+    0,
+    DAILY_LIMIT - loss
+  );
+
+  const locked = loss >= DAILY_LIMIT;
+
+  // Display realised P&L
+  lossValue.textContent =
+    (realised < 0 ? "−" : "") +
+    fmt(realised);
+
+  // Update progress meter
+  lossMeter.style.width =
+    Math.min(
+      100,
+      (loss / DAILY_LIMIT) * 100
+    ) + "%";
+
+  // Remaining daily capacity
+  lossRemaining.textContent = locked
+    ? "Daily paper loss limit reached. Stop paper trading for today."
+    : fmt(remaining) +
+      " daily loss capacity remaining";
+
+  // Disable recording at the loss limit
+  recordBtn.disabled =
+    locked || recordBusy;
+
+  recordBtn.textContent = locked
+    ? "Daily limit reached"
+    : "Record";
+}
+
+
+// ==========================================
+// RECORD PAPER TRADE
+// ==========================================
+
+const recordBtn =
+  document.getElementById("recordBtn");
 
 recordBtn.addEventListener("click", () => {
+
   checkNewDay();
   updateRisk();
 
-  if (recordBusy || -realised >= DAILY_LIMIT) {
+  // Block additional entries after daily limit
+  if (
+    recordBusy ||
+    -realised >= DAILY_LIMIT
+  ) {
     return;
   }
 
-  const field = document.getElementById("paperLoss");
+  const field =
+    document.getElementById("paperLoss");
+
   const value = Number(field.value);
 
-  if (field.value.trim() === "" || !Number.isFinite(value)) {
+  // Validate input
+  if (
+    field.value.trim() === "" ||
+    !Number.isFinite(value)
+  ) {
     alert("Enter a valid paper-trade P&L.");
     return;
   }
 
+  // Calculate proposed cumulative P&L
+  const proposed = realised + value;
+
+  const proposedLoss = Math.max(
+    0,
+    -proposed
+  );
+
+  // HARD DAILY LOSS PROTECTION
+  if (proposedLoss > DAILY_LIMIT) {
+
+    alert(
+      "Trade rejected!\n\n" +
+      "Daily loss limit: ₹500\n" +
+      "Remaining capacity: " +
+      fmt(Math.max(0, DAILY_LIMIT + realised)) +
+      "\n\nThis entry exceeds your daily loss limit."
+    );
+
+    field.value = "";
+    return;
+  }
+
+  // Prevent accidental double click
   recordBusy = true;
 
-  realised += value;
+  // Save new cumulative P&L
+  realised = proposed;
+
   field.value = "";
 
   updateRisk();
 
-  // Prevent accidental duplicate clicks.
+  // Re-enable button after processing
   setTimeout(() => {
     recordBusy = false;
     updateRisk();
   }, 800);
+
 });
 
-document.getElementById("resetBtn").addEventListener("click", () => {
-  if (confirm("Reset today's local paper-trading tracker?")) {
-    realised = 0;
-    saveToday();
-    updateRisk();
-  }
-});
+
+// ==========================================
+// RESET DAILY TRACKER
+// ==========================================
+
+document
+  .getElementById("resetBtn")
+  .addEventListener("click", () => {
+
+    if (
+      confirm(
+        "Reset today's local paper-trading tracker?"
+      )
+    ) {
+
+      checkNewDay();
+
+      realised = 0;
+
+      saveToday();
+
+      updateRisk();
+
+      alert("Today's paper tracker has been reset.");
+    }
+
+  });
+
+
+// ==========================================
+// INDIAN MARKET SESSION MONITOR
+// ==========================================
 
 function updateMarketStatus() {
+
   const now = new Date();
 
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: INDIA_TIMEZONE,
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23"
-  }).formatToParts(now);
+  const parts =
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: INDIA_TIMEZONE,
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23"
+    }).formatToParts(now);
 
-  const get = type => parts.find(p => p.type === type)?.value;
+  const get = type =>
+    parts.find(p => p.type === type)?.value;
 
   const day = get("weekday");
-  const mins = Number(get("hour")) * 60 + Number(get("minute"));
 
-  const weekday = ["Mon", "Tue", "Wed", "Thu", "Fri"].includes(day);
-  const open = weekday && mins >= 555 && mins < 930;
+  const hour = Number(get("hour"));
+  const minute = Number(get("minute"));
 
-  document.getElementById("marketStatus").textContent =
-    open ? "Market session window" : "Outside market session";
+  const totalMinutes =
+    hour * 60 + minute;
+
+  const weekday = [
+    "Mon",
+    "Tue",
+    "Wed",
+    "Thu",
+    "Fri"
+  ].includes(day);
+
+  // NSE regular market session
+  const marketOpen =
+    weekday &&
+    totalMinutes >= 555 &&
+    totalMinutes < 930;
+
+  const marketStatus =
+    document.getElementById("marketStatus");
+
+  marketStatus.textContent =
+    marketOpen
+      ? "Market session window"
+      : "Outside market session";
 }
 
-// Initial dashboard update
+
+// ==========================================
+// BROWSER NOTIFICATIONS
+// ==========================================
+
+document
+  .getElementById("notifyBtn")
+  .addEventListener("click", async () => {
+
+    const output =
+      document.getElementById("notifyStatus");
+
+    if (!("Notification" in window)) {
+
+      output.textContent =
+        "This browser does not support notifications.";
+
+      return;
+    }
+
+    try {
+
+      const permission =
+        await Notification.requestPermission();
+
+      if (permission === "granted") {
+
+        output.textContent =
+          "Browser notifications enabled. Live market alerts are not connected.";
+
+        new Notification(
+          "AI Trading Assistant",
+          {
+            body:
+              "Demo notifications enabled. No live market feed is connected."
+          }
+        );
+
+      } else {
+
+        output.textContent =
+          "Notification permission: " + permission;
+
+      }
+
+    } catch (error) {
+
+      output.textContent =
+        "Unable to enable notifications.";
+
+      console.error(error);
+
+    }
+
+  });
+
+
+// ==========================================
+// SERVICE WORKER REGISTRATION
+// ==========================================
+
+if (
+  "serviceWorker" in navigator &&
+  location.protocol.startsWith("http")
+) {
+
+  window.addEventListener("load", () => {
+
+    navigator.serviceWorker
+      .register("./sw.js")
+      .catch(error => {
+
+        console.error(
+          "Service worker registration failed:",
+          error
+        );
+
+      });
+
+  });
+
+}
+
+
+// ==========================================
+// INITIAL DASHBOARD LOAD
+// ==========================================
+
 updateMarketStatus();
+
 updateRisk();
 
-// Browser notifications
-document.getElementById("notifyBtn").addEventListener("click", async () => {
-  const out = document.getElementById("notifyStatus");
-
-  if (!("Notification" in window)) {
-    out.textContent = "This browser does not support notifications.";
-    return;
-  }
-
-  const permission = await Notification.requestPermission();
-
-  out.textContent =
-    permission === "granted"
-      ? "Permission granted. Backend push alerts are still required for reliable screen-off delivery."
-      : "Notification permission: " + permission;
-
-  if (permission === "granted") {
-    new Notification("AI Trading Assistant", {
-      body: "Demo notifications enabled. Live market alerts are not connected."
-    });
-  }
-});
-
-// Service worker
-if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
-  navigator.serviceWorker.register("./sw.js").catch(error => {
-    console.warn("Service worker registration failed:", error);
-  });
-}
