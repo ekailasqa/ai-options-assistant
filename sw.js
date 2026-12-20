@@ -1,10 +1,11 @@
 
-const CACHE_NAME = "ai-options-assistant-v6";
+const CACHE_NAME = "ai-options-assistant-v7";
 
 const FILES_TO_CACHE = [
   "./",
   "./index.html",
   "./styles.css",
+  "./market-hero.svg",
   "./app.js",
   "./manifest.webmanifest"
 ];

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 360" fill="none">
+<defs><linearGradient id="g" x1="65" y1="35" x2="430" y2="330" gradientUnits="userSpaceOnUse"><stop stop-color="#46E6D0"/><stop offset="1" stop-color="#7B7CFF"/></linearGradient><linearGradient id="bg" x1="90" y1="0" x2="420" y2="360" gradientUnits="userSpaceOnUse"><stop stop-color="#243C61"/><stop offset="1" stop-color="#151D39"/></linearGradient><filter id="blur"><feGaussianBlur stdDeviation="22"/></filter></defs>
+<circle cx="365" cy="105" r="90" fill="#4A8DFF" opacity=".18" filter="url(#blur)"/><circle cx="150" cy="270" r="90" fill="#3BE0C3" opacity=".12" filter="url(#blur)"/>
+<rect x="42" y="28" width="436" height="304" rx="28" fill="url(#bg)" stroke="#58739C" stroke-opacity=".35"/>
+<path d="M75 90H445M75 145H445M75 200H445M75 255H445" stroke="#8BA6C9" stroke-opacity=".12" stroke-dasharray="4 8"/>
+<g opacity=".55" stroke="#8CA7C8" stroke-width="2"><path d="M112 115V220M105 137H119M105 194H119M172 88V186M165 108H179M165 163H179M232 128V238M225 149H239M225 217H239M292 75V172M285 97H299M285 154H299M352 98V205M345 120H359M345 186H359M412 58V153M405 78H419M405 134H419"/></g>
+<path d="M78 245L125 215L166 225L211 173L252 190L302 132L342 149L390 91L442 67" stroke="url(#g)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M78 245L125 215L166 225L211 173L252 190L302 132L342 149L390 91L442 67V285H78V245Z" fill="url(#g)" opacity=".09"/>
+<circle cx="442" cy="67" r="9" fill="#4DE6D0"/><circle cx="442" cy="67" r="17" stroke="#4DE6D0" stroke-opacity=".3" stroke-width="2"/>
+<rect x="90" y="55" width="116" height="34" rx="17" fill="#1B3150" stroke="#55739A" stroke-opacity=".5"/><circle cx="108" cy="72" r="4" fill="#48E1C7"/><text x="121" y="77" fill="#D8E9FF" font-family="Arial,sans-serif" font-size="12" font-weight="700" letter-spacing="1">MARKET VIEW</text>
+<text x="90" y="304" fill="#8FA9C9" font-family="Arial,sans-serif" font-size="11" letter-spacing="2">DISCIPLINE OVER IMPULSE</text>
+</svg>
