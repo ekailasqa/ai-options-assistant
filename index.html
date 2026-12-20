@@ -44,7 +44,7 @@
 <div class="connection-state"><span class="state-dot"></span><strong id="zerodhaStatus">Not connected</strong></div>
 <p class="muted">Connect through your own HTTPS backend. This GitHub Pages app will never store your Kite API secret, access token or TOTP. V8 only requests profile, holdings and positions; no order-placement controls are included.</p>
 <div class="field"><label for="kiteBackend">Your secure backend URL (HTTPS)</label><input id="kiteBackend" type="url" value="https://ai-trading-backend.ekailaskeshavpatil.workers.dev" placeholder="https://your-backend.example.com"></div>
-<div class="field"><label for="kiteApiKey">Kite API key (not API secret)</label><input id="kiteApiKey" type="text" autocomplete="off" placeholder="Enter public API key"></div>
+<div class="field"><label for="kiteApiKey">Kite API key (not API secret)</label><input id="kiteApiKey" type="text" autocomplete="off" placeholder="Complete Kite API key (letters/numbers)"></div>
 <div class="button-row"><button class="primary" id="kiteConnectBtn">Connect read-only</button><button class="secondary" id="kiteCheckBtn">Check connection</button><button class="secondary" id="kiteDisconnectBtn">Clear settings</button></div>
 <p id="kiteMessage" class="muted">Backend not configured. See README for the required secure backend contract.</p>
 <div id="kiteReadings" class="kite-readings" hidden></div>
