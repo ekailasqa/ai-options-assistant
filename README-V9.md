@@ -45,3 +45,11 @@ This software is provided for educational/testing purposes and does not provide 
 - Labels largest CE OI concentration as potential resistance and largest PE OI concentration as potential support, with explicit non-guarantee disclaimer.
 - Explicitly reports that exchange-reported daily Change in OI is unavailable from the current Kite quote response; no fabricated day-change values.
 - Preserves quote freshness checks, PCR, totals, manual external inputs and paper-only operation.
+
+
+## V9.5 update
+- Adds quote age and unchanged-snapshot detection.
+- The decision engine blocks CE/PE bias when the latest Kite snapshot is stale, missing, or has no material change from the previous snapshot.
+- Corrects the five-input confluence calculation so RSI 14 is included and the option-chain confirmation index is valid.
+- The app remains read-only with Zerodha; no order placement is implemented.
+- Snapshot OI delta remains consecutive-refresh comparison, not exchange-reported daily Change in OI.

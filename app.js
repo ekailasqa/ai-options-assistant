@@ -10,6 +10,7 @@
   const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
   const OLD_KEY = "paperRealised";
   const TIMEZONE = "Asia/Kolkata";
+  let latestOptionSnapshot = { received: false, fresh: false, changed: false, fetchedAt: null };
 
   const $ = id => document.getElementById(id);
 
@@ -408,8 +409,8 @@
 
     $("marketStatus").textContent =
       weekday && minutes >= 555 && minutes < 930
-        ? "Market session window"
-        : "Outside market session";
+        ? "NSE session window · 09:15–15:30 IST"
+        : "Outside NSE session · quote snapshots may be unchanged";
   }
 
 
@@ -517,6 +518,7 @@
       const fmtPct = value => value == null ? "—" : (value > 0 ? "+" : "") + value.toFixed(2) + "%";
       const ageMs = Date.now() - new Date(data.fetchedAt).getTime();
       const fresh = Number.isFinite(ageMs) && ageMs >= -60000 && ageMs <= 180000;
+      let changed = false;
       $("optionChainBody").innerHTML = rows.map(r => {
         const ceOi = n(r.CE?.oi), peOi = n(r.PE?.oi);
         const ceVol = n(r.CE?.volume), peVol = n(r.PE?.volume);
@@ -532,7 +534,13 @@
         if (peVol != null) totalPeVol += peVol;
         if (ceDelta != null) { ceOiDeltaTotal += ceDelta; ceDeltaCount++; }
         if (peDelta != null) { peOiDeltaTotal += peDelta; peDeltaCount++; }
-        next[key] = {CE:ceOi,PE:peOi,CEltp:ceLtp,PEltp:peLtp};
+        const ceVolNow = ceVol, peVolNow = peVol;
+        if (ceOi !== cePrev || peOi !== pePrev ||
+            (ceLtp != null && n(prev.CEltp) != null && ceLtp !== n(prev.CEltp)) ||
+            (peLtp != null && n(prev.PEltp) != null && peLtp !== n(prev.PEltp)) ||
+            (ceVolNow != null && n(prev.CEvol) != null && ceVolNow !== n(prev.CEvol)) ||
+            (peVolNow != null && n(prev.PEvol) != null && peVolNow !== n(prev.PEvol))) changed = true;
+        next[key] = {CE:ceOi,PE:peOi,CEltp:ceLtp,PEltp:peLtp,CEvol:ceVolNow,PEvol:peVolNow};
         return `<tr><td>${ceLtp == null ? "—" : fmtMoney(ceLtp)}</td><td>${fmtInt(ceVol)}</td><td>${fmtInt(ceOi)}</td><td>${fmtDelta(ceDelta)}</td><th>${r.strike}</th><td>${fmtDelta(peDelta)}</td><td>${fmtInt(peOi)}</td><td>${fmtInt(peVol)}</td><td>${peLtp == null ? "—" : fmtMoney(peLtp)}</td></tr>`;
       }).join("") || `<tr><td colspan="9">No option quotes returned.</td></tr>`;
       const pcr = totalCeOi > 0 ? totalPeOi/totalCeOi : null;
@@ -556,11 +564,16 @@
       const ceClass = maxCe ? classify(n(maxCe.CE?.oi)-n(previous[String(maxCe.strike)]?.CE), n(maxCe.CE?.ltp), n(previous[String(maxCe.strike)]?.CEltp)) : "Unavailable";
       const peClass = maxPe ? classify(n(maxPe.PE?.oi)-n(previous[String(maxPe.strike)]?.PE), n(maxPe.PE?.ltp), n(previous[String(maxPe.strike)]?.PEltp)) : "Unavailable";
       const dailyOi = "Exchange-reported daily Change in OI: unavailable from this quote response";
+      latestOptionSnapshot = { received: true, fresh, changed, fetchedAt: data.fetchedAt };
+      const ageText = Number.isFinite(ageMs) && ageMs >= 0 ? Math.floor(ageMs / 1000) + " sec old" : "timestamp unavailable";
+      const activityRead = !fresh ? "Signal gate: BLOCKED — stale or invalid quote timestamp" :
+        (!changed ? "Signal gate: BLOCKED — no material change from previous snapshot" :
+        "Signal gate: quote snapshot changed; other confirmations still required");
       if ($("optionChainMetrics")) $("optionChainMetrics").innerHTML =
-        `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Total CE volume: ${fmtInt(totalCeVol)} · Total PE volume: ${fmtInt(totalPeVol)}<br>Potential resistance OI concentration: ${ceWall} · Potential support OI concentration: ${peWall}<br>Largest CE OI strike read: ${ceClass}<br>Largest PE OI strike read: ${peClass}<br>${oiRead}<br>${dailyOi}<br>Quote freshness: ${fresh ? "Fresh snapshot" : "Stale / timestamp unavailable"}<br><small>OI concentrations are not guaranteed support/resistance. Build-up labels compare OI and premium across refreshes only; they are not exchange-reported daily classifications.</small>`;
+        `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Total CE volume: ${fmtInt(totalCeVol)} · Total PE volume: ${fmtInt(totalPeVol)}<br>Potential resistance OI concentration: ${ceWall} · Potential support OI concentration: ${peWall}<br>Largest CE OI strike read: ${ceClass}<br>Largest PE OI strike read: ${peClass}<br>${oiRead}<br>${dailyOi}<br>Quote freshness: ${fresh ? "Fresh snapshot" : "Stale / timestamp unavailable"} · Age: ${ageText}<br>Snapshot activity: ${changed ? "Changed" : "Unchanged / baseline only"}<br><strong>${activityRead}</strong><br><small>OI concentrations are not guaranteed support/resistance. Build-up labels compare OI and premium across refreshes only; they are not exchange-reported daily classifications.</small>`;
       next.pcr = pcr;
       localStorage.setItem(baselineKey, JSON.stringify(next));
-      $("optionChainStatus").textContent = "Kite quote snapshot received at " + new Date(data.fetchedAt).toLocaleTimeString("en-IN") + (fresh ? ". Snapshot is recent." : ". Warning: snapshot may be stale.") + " ΔOI is consecutive-refresh change only.";
+      $("optionChainStatus").textContent = "Kite quote snapshot received at " + new Date(data.fetchedAt).toLocaleTimeString("en-IN") + (fresh ? ". " + ageText + "." : ". Warning: snapshot may be stale.") + (changed ? " Market fields changed." : " No material market-field change detected.") + " ΔOI is consecutive-refresh change only.";
     } catch (error) { $("optionChainStatus").textContent = "Could not load option quotes: " + error.message; }
   }
 
@@ -687,20 +700,26 @@
 
   // V9: transparent, deterministic confluence scoring. External-source readings are user-entered.
   function analyseV9() {
-    const ids = ["v9Oi", "v9Trend", "v9Gift", "v9Chain"];
+    const ids = ["v9Oi", "v9Trend", "v9Rsi", "v9Gift", "v9Chain"];
     const vals = ids.map(id => Number($(id)?.value || 0));
     const score = vals.reduce((a,b)=>a+b,0);
     const premium = Number($("v9Premium")?.value || 0);
     const stop = Number($("v9Stop")?.value || 0);
     const risk = Math.min(150, Math.max(0, Number($("v9Risk")?.value || 0)));
     let decision = "NO TRADE", reason = "Signals are mixed or insufficient; wait for clearer confirmation.";
-    if (score >= 3 && vals[4] === 1) { decision = "CE BIAS"; reason = "Bullish confluence with option-chain confirmation."; }
-    else if (score <= -3 && vals[4] === -1) { decision = "PE BIAS"; reason = "Bearish confluence with option-chain confirmation."; }
+    if (score >= 3 && vals[4] === 1) { decision = "CE BIAS"; reason = "Bullish confluence with directional option-chain confirmation."; }
+    else if (score <= -3 && vals[4] === -1) { decision = "PE BIAS"; reason = "Bearish confluence with directional option-chain confirmation."; }
+    if (!latestOptionSnapshot.received || !latestOptionSnapshot.fresh || !latestOptionSnapshot.changed) {
+      decision = "NO TRADE";
+      reason = !latestOptionSnapshot.received ? "Refresh the Kite option chain first. No verified quote snapshot is available." :
+        (!latestOptionSnapshot.fresh ? "Latest Kite quote snapshot is stale or has an invalid timestamp." :
+        "Kite option-chain fields have not changed since the previous snapshot; wait for a new market update.");
+    }
     if (!(premium > 0) || !(stop > 0) || !(risk > 0)) { decision = "NO TRADE"; reason = "Enter a valid option premium, stop distance and risk limit to calculate paper quantity."; }
     const qty = decision === "NO TRADE" ? 0 : Math.floor(risk / stop);
     if (qty < 1 && decision !== "NO TRADE") { decision = "NO TRADE"; reason = "Stop distance exceeds the risk budget; quantity would be zero."; }
     const out = $("v9DecisionResult");
-    if (out) out.innerHTML = `<strong>Decision: ${decision}</strong><br>Confluence score: ${score > 0 ? "+" : ""}${score} / +5 to −5<br>${reason}<br>${decision === "NO TRADE" ? "Paper quantity: 0" : `Paper quantity: ${qty} units (risk estimate ₹${(qty*stop).toFixed(2)})`}<br><small>Calculated locally at ${new Date().toLocaleTimeString("en-IN")}. Not an execution instruction.</small>`;
+    if (out) out.innerHTML = `<strong>Decision: ${decision}</strong><br>Confluence score: ${score > 0 ? "+" : ""}${score} / +5 to −5<br>${reason}<br>${decision === "NO TRADE" ? "Paper quantity: 0" : `Paper quantity: ${qty} units (risk estimate ₹${(qty*stop).toFixed(2)})`}<br><small>Five inputs: StockMojo OI, TradingView EMA/VWAP, RSI 14, GIFT NIFTY and Kite confirmation. Calculated locally at ${new Date().toLocaleTimeString("en-IN")}. Not an execution instruction.</small>`;
   }
   function initV9() {
     $("v9AnalyzeBtn")?.addEventListener("click", analyseV9);
