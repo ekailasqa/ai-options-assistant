@@ -16,10 +16,10 @@
 
 const APP_CONFIG = Object.freeze({
   application: "AI Trading Assistant",
-  version: "0.2.0",
+  version: "0.4.0",
   broker: "Zerodha",
   markets: ["NIFTY 50", "SENSEX"],
-  liveMarketData: false,
+  liveMarketData: "quote_snapshots",
   paperTrading: true,
   realOrdersEnabled: false,
   capital: 10000,
@@ -56,6 +56,7 @@ export default {
             "/auth/zerodha/login",
             "/auth/zerodha/callback",
             "/api/zerodha/summary",
+            "/api/zerodha/market",
             "/api/zerodha/session"
           ]
         }, 200, origin, allowedOrigin);
@@ -89,10 +90,11 @@ export default {
             401, origin, allowedOrigin);
         }
 
-        const [profile, margins, holdings] = await Promise.all([
+        const [profile, margins, holdings, positions] = await Promise.all([
           kiteGet("/user/profile", env, session.accessToken),
           kiteGet("/user/margins", env, session.accessToken),
-          kiteGet("/portfolio/holdings", env, session.accessToken)
+          kiteGet("/portfolio/holdings", env, session.accessToken),
+          kiteGet("/portfolio/positions", env, session.accessToken)
         ]);
 
         return json({
@@ -101,6 +103,7 @@ export default {
           profile: profile.data || {},
           margins: margins.data || {},
           holdings: holdings.data || [],
+          positions: positions.data || { net: [], day: [] },
           riskSettings: {
             capital: APP_CONFIG.capital,
             dailyLossLimit: APP_CONFIG.dailyLossLimit,
@@ -110,6 +113,13 @@ export default {
           paperTrading: true,
           realOrdersEnabled: false
         }, 200, origin, allowedOrigin);
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/zerodha/market") {
+        const session = await getSession(request, env);
+        if (!session) return json({ connected: false, error: "Please connect Zerodha again." }, 401, origin, allowedOrigin);
+        const market = await getNiftyOptionSnapshot(env, session.accessToken);
+        return json({ connected: true, mode: "read_only_quote_snapshot", ...market }, 200, origin, allowedOrigin);
       }
 
       if (request.method === "DELETE" && url.pathname === "/api/zerodha/session") {
@@ -249,6 +259,51 @@ async function kiteGet(path, env, accessToken) {
     throw new Error(message);
   }
   return result;
+}
+
+async function getNiftyOptionSnapshot(env, accessToken) {
+  // Instrument master is cached in KV for one day; tokens/symbols are refreshed daily.
+  const cacheKey = "instrument-master:NFO";
+  let rows;
+  const cached = await env.KITE_SESSIONS.get(cacheKey);
+  if (cached) {
+    try { rows = JSON.parse(cached); } catch { rows = null; }
+  }
+  if (!rows) {
+    const response = await fetch(`${KITE_API}/instruments/NFO`, {
+      headers: { "X-Kite-Version": "3", "Authorization": `token ${env.KITE_API_KEY}:${accessToken}` }
+    });
+    if (!response.ok) throw new Error("Could not download the NFO instrument list from Kite.");
+    const csv = await response.text();
+    const lines = csv.trim().split(/\r?\n/);
+    const headers = lines.shift().split(",");
+    rows = lines.map(line => {
+      const cols = line.split(",");
+      const row = {}; headers.forEach((h, i) => row[h] = cols[i] || ""); return row;
+    }).filter(r => r.name === "NIFTY" && (r.instrument_type === "CE" || r.instrument_type === "PE"));
+    await env.KITE_SESSIONS.put(cacheKey, JSON.stringify(rows), { expirationTtl: 86400 });
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  const expiries = [...new Set(rows.map(r => r.expiry).filter(e => e >= today))].sort();
+  if (!expiries.length) throw new Error("No unexpired NIFTY options found in the instrument list.");
+  const expiry = expiries[0];
+  const spotResult = await kiteGet("/quote/ltp?i=NSE%3ANIFTY%2050", env, accessToken);
+  const spot = spotResult.data?.["NSE:NIFTY 50"]?.last_price;
+  if (!Number.isFinite(spot)) throw new Error("NIFTY spot quote is not available from Kite.");
+  const strikeValues = [...new Set(rows.filter(r => r.expiry === expiry).map(r => Number(r.strike)).filter(Number.isFinite))].sort((a,b)=>a-b);
+  const atm = strikeValues.reduce((best, value) => Math.abs(value-spot) < Math.abs(best-spot) ? value : best, strikeValues[0]);
+  const nearby = strikeValues.filter(v => Math.abs(v-atm) <= 250);
+  const chosen = rows.filter(r => r.expiry === expiry && nearby.includes(Number(r.strike)));
+  const symbols = chosen.map(r => `NFO:${r.tradingsymbol}`);
+  const params = new URLSearchParams(); symbols.forEach(x => params.append("i", x));
+  const quoteResult = await kiteGet(`/quote?${params.toString()}`, env, accessToken);
+  const chain = chosen.map(r => {
+    const q = quoteResult.data?.[`NFO:${r.tradingsymbol}`] || {};
+    return { strike: Number(r.strike), type: r.instrument_type, symbol: r.tradingsymbol,
+      ltp: q.last_price ?? null, change: q.net_change ?? null, volume: q.volume ?? null,
+      oi: q.oi ?? q.open_interest ?? null, oiDayHigh: q.oi_day_high ?? null, oiDayLow: q.oi_day_low ?? null };
+  }).sort((a,b)=>a.strike-b.strike || a.type.localeCompare(b.type));
+  return { underlying: "NIFTY 50", spot, expiry, atmStrike: atm, fetchedAt: new Date().toISOString(), chain };
 }
 
 function requireConfig(env) {

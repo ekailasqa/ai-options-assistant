@@ -467,10 +467,19 @@
       $("zerodhaStatus").textContent = "Connected · read-only";
       const profile = data.profile || {};
       const holdings = Array.isArray(data.holdings) ? data.holdings.length : Number(data.holdings_count || 0);
-      const positions = Array.isArray(data.positions) ? data.positions.length : Number(data.positions_count || 0);
+      const positionData = data.positions || {};
+      const netPositions = Array.isArray(positionData.net) ? positionData.net : [];
+      const dayPositions = Array.isArray(positionData.day) ? positionData.day : [];
+      const equity = data.margins?.equity || {};
+      const available = equity.available || {};
+      const utilised = equity.utilised || {};
       $("kiteReadings").hidden = false;
-      $("kiteReadings").textContent = "Account: " + (profile.user_name || profile.user_id || "Verified") +
-        " · Holdings: " + holdings + " · Positions: " + positions;
+      $("kiteReadings").innerHTML = "<strong>Account:</strong> " + escapeHtml(profile.user_name || profile.user_id || "Verified") +
+        "<br><strong>Available cash:</strong> ₹" + fmtMoney(available.cash ?? available.live_balance ?? null) +
+        " &nbsp; <strong>Net:</strong> ₹" + fmtMoney(available.live_balance ?? null) +
+        "<br><strong>Holdings:</strong> " + holdings + " &nbsp; <strong>Net positions:</strong> " + netPositions.length +
+        " &nbsp; <strong>Day positions:</strong> " + dayPositions.length +
+        "<br><strong>Utilised margin:</strong> ₹" + fmtMoney(utilised.debits ?? null);
       setKiteMessage("Read-only account summary retrieved. No orders or account changes were requested.");
     } catch (error) {
       $("zerodhaStatus").textContent = "Connection unavailable";
@@ -478,6 +487,27 @@
       setKiteMessage("Could not reach the backend: " + error.message + ". Check your backend URL, CORS and session configuration.");
     }
   }
+  function fmtMoney(value) { return value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value)) ? Number(value).toLocaleString("en-IN", {minimumFractionDigits:2, maximumFractionDigits:2}) : "Not reported"; }
+  function escapeHtml(value) { return String(value).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+  async function refreshOptionQuotes() {
+    const settings = readKiteSettings();
+    const sessionId = sessionStorage.getItem("aiOptionsKiteSessionV8") || "";
+    if (!sessionId) { $("optionChainStatus").textContent = "Connect Zerodha first to retrieve option quotes."; return; }
+    $("optionChainStatus").textContent = "Fetching NIFTY option quotes from Kite…";
+    try {
+      const response = await fetch(settings.backend + "/api/zerodha/market", { headers: {"Accept":"application/json", "Authorization":"Bearer " + sessionId}, cache:"no-store" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Market quote request failed");
+      $("niftySpot").textContent = "₹" + fmtMoney(data.spot);
+      $("niftyMarketTime").textContent = "Snapshot: " + new Date(data.fetchedAt).toLocaleTimeString("en-IN");
+      $("optionExpiry").textContent = "Expiry " + data.expiry + " · ATM " + data.atmStrike;
+      const map = new Map();
+      (data.chain || []).forEach(q => { const row = map.get(q.strike) || {strike:q.strike}; row[q.type] = q; map.set(q.strike,row); });
+      $("optionChainBody").innerHTML = [...map.values()].map(r => `<tr><td>${r.CE?.ltp == null ? "—" : fmtMoney(r.CE.ltp)}</td><td>${r.CE?.oi == null ? "—" : Number(r.CE.oi).toLocaleString("en-IN")}</td><th>${r.strike}</th><td>${r.PE?.oi == null ? "—" : Number(r.PE.oi).toLocaleString("en-IN")}</td><td>${r.PE?.ltp == null ? "—" : fmtMoney(r.PE.ltp)}</td></tr>`).join("") || `<tr><td colspan="5">No option quotes returned.</td></tr>`;
+      $("optionChainStatus").textContent = "Kite quote snapshot received. Refresh manually for the latest snapshot; market data may be unavailable outside exchange hours.";
+    } catch (error) { $("optionChainStatus").textContent = "Could not load option quotes: " + error.message; }
+  }
+
   function connectKite() {
     const settings = saveKiteSettings();
     if (!settings) return;
@@ -499,6 +529,7 @@
     if ($("kiteApiKey")) $("kiteApiKey").value = settings.apiKey || "";
     $("kiteConnectBtn")?.addEventListener("click", connectKite);
     $("kiteCheckBtn")?.addEventListener("click", checkKiteConnection);
+    $("refreshOptionsBtn")?.addEventListener("click", refreshOptionQuotes);
     $("kiteDisconnectBtn")?.addEventListener("click", () => {
       localStorage.removeItem(KITE_SETTINGS_KEY);
       sessionStorage.removeItem("aiOptionsKiteSessionV8");
@@ -597,7 +628,37 @@
   $("backupBtn")?.addEventListener("click", backupTrades);
   $("restoreFile")?.addEventListener("change", e => restoreTrades(e.target.files[0]));
 
+
+  // V9: transparent, deterministic confluence scoring. External-source readings are user-entered.
+  function analyseV9() {
+    const ids = ["v9Oi", "v9Trend", "v9Gift", "v9Chain"];
+    const vals = ids.map(id => Number($(id)?.value || 0));
+    const score = vals.reduce((a,b)=>a+b,0);
+    const premium = Number($("v9Premium")?.value || 0);
+    const stop = Number($("v9Stop")?.value || 0);
+    const risk = Math.min(150, Math.max(0, Number($("v9Risk")?.value || 0)));
+    let decision = "NO TRADE", reason = "Signals are mixed or insufficient; wait for clearer confirmation.";
+    if (score >= 3 && vals[3] === 1) { decision = "CE BIAS"; reason = "Bullish confluence with option-chain confirmation."; }
+    else if (score <= -3 && vals[3] === -1) { decision = "PE BIAS"; reason = "Bearish confluence with option-chain confirmation."; }
+    if (!(premium > 0) || !(stop > 0) || !(risk > 0)) { decision = "NO TRADE"; reason = "Enter a valid option premium, stop distance and risk limit to calculate paper quantity."; }
+    const qty = decision === "NO TRADE" ? 0 : Math.floor(risk / stop);
+    if (qty < 1 && decision !== "NO TRADE") { decision = "NO TRADE"; reason = "Stop distance exceeds the risk budget; quantity would be zero."; }
+    const out = $("v9DecisionResult");
+    if (out) out.innerHTML = `<strong>Decision: ${decision}</strong><br>Confluence score: ${score > 0 ? "+" : ""}${score} / +4 to −4<br>${reason}<br>${decision === "NO TRADE" ? "Paper quantity: 0" : `Paper quantity: ${qty} units (risk estimate ₹${(qty*stop).toFixed(2)})`}<br><small>Calculated locally at ${new Date().toLocaleTimeString("en-IN")}. Not an execution instruction.</small>`;
+  }
+  function initV9() {
+    $("v9AnalyzeBtn")?.addEventListener("click", analyseV9);
+    $("v9ResetBtn")?.addEventListener("click", () => {
+      ["v9Oi","v9Trend","v9Gift","v9Chain"].forEach(id => { if ($(id)) $(id).value = "0"; });
+      if ($("v9Premium")) $("v9Premium").value = "";
+      if ($("v9Stop")) $("v9Stop").value = "5";
+      if ($("v9Risk")) $("v9Risk").value = "150";
+      if ($("v9DecisionResult")) $("v9DecisionResult").innerHTML = "<strong>Decision: NO TRADE</strong><br>Enter and validate all four market inputs before considering a paper setup.";
+    });
+  }
+
   render();
+  initV9();
   updateMarket();
   renderImages();
   initKite();

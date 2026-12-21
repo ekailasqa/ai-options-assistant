@@ -1,0 +1,32 @@
+# AI Options Assistant V9 — Multi-source decision support
+
+## What's new
+- Multi-source confluence panel for StockMojo OI/change-OI bias, TradingView EMA 9/21 + VWAP, GIFT NIFTY indication, and Kite option-chain confirmation.
+- Transparent score from -4 to +4. CE bias requires score >= +3 and bullish option-chain confirmation. PE bias requires score <= -3 and bearish option-chain confirmation. Otherwise NO TRADE.
+- Paper quantity estimate = floor(planned risk / premium stop distance), with planned risk capped at ₹150.
+- Existing Kite read-only account summary and NIFTY option quote snapshot are retained.
+- No broker order placement, modification, cancellation, or automated execution is implemented.
+
+## Important data-source limitations
+- Kite market data is fetched as manual quote snapshots, not continuous WebSocket streaming.
+- The app does not directly connect to or scrape StockMojo, TradingView, or GIFT NIFTY. Enter those observations manually from the services you use.
+- Kite quote snapshots supply LTP, volume and OI fields. This app does not calculate or claim real-time change in OI from StockMojo; use StockMojo's displayed change-OI reading when entering the OI bias.
+- The decision panel is a deterministic rules-based confluence calculator, not a generative AI prediction model. It is decision support only, not a recommendation to trade.
+- Verify expiry, instrument, market hours, liquidity, bid/ask spread, lot size, and all values independently before paper testing.
+
+## Deployment
+1. Keep a backup of your current V8/V8.3 GitHub repository and Cloudflare Worker.
+2. Upload the contents of this ZIP to the existing GitHub repository (replace the matching frontend files, including `index.html`, `app.js`, `styles.css`, and `sw.js`).
+3. Deploy `worker.js` to the existing Cloudflare Worker only after checking it in the editor. Keep the existing `KITE_API_KEY`, `KITE_API_SECRET`, `KITE_SESSIONS` KV binding, `FRONTEND_ORIGIN`, and `FRONTEND_URL` settings.
+4. Verify the Worker health endpoint, then open the GitHub Pages app and test the decision panel before reconnecting Kite.
+5. If Cloudflare reports a syntax error, do not repeatedly deploy. Preserve the current deployed Worker and inspect the exact error line.
+
+## Existing safety configuration
+- Paper trading: enabled.
+- Real orders: disabled.
+- Capital reference: ₹10,000.
+- Planned risk per trade: ₹150.
+- Daily loss limit: ₹500.
+- Maximum paper entries/day: 3.
+
+This software is provided for educational/testing purposes and does not provide investment advice.
