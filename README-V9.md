@@ -53,3 +53,11 @@ This software is provided for educational/testing purposes and does not provide 
 - Corrects the five-input confluence calculation so RSI 14 is included and the option-chain confirmation index is valid.
 - The app remains read-only with Zerodha; no order placement is implemented.
 - Snapshot OI delta remains consecutive-refresh comparison, not exchange-reported daily Change in OI.
+
+
+## V9.6 exchange-timestamp guard
+- Separates Worker/API response time from the exchange-provided Kite quote timestamp.
+- Displays LIVE, DELAYED, MARKET CLOSED, or an awaiting/unknown timestamp state.
+- Blocks paper CE/PE bias outside the weekday NSE regular-session time window or unless a recent exchange quote timestamp is available.
+- NSE holiday calendars are not embedded; a weekday session window is not proof that the exchange is open.
+- Still uses on-demand Kite quote snapshots, not WebSocket streaming.

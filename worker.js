@@ -293,7 +293,8 @@ async function getNiftyOptionSnapshot(env, accessToken) {
   if (!expiries.length) throw new Error("No unexpired NIFTY options found in the instrument list.");
   const expiry = expiries[0];
   const spotResult = await kiteGet("/quote/ltp?i=NSE%3ANIFTY%2050", env, accessToken);
-  const spot = spotResult.data?.["NSE:NIFTY 50"]?.last_price;
+  const spotQuote = spotResult.data?.["NSE:NIFTY 50"] || {};
+  const spot = spotQuote.last_price;
   if (!Number.isFinite(spot)) throw new Error("NIFTY spot quote is not available from Kite.");
   const strikeValues = [...new Set(rows.filter(r => r.expiry === expiry).map(r => Number(r.strike)).filter(Number.isFinite))].sort((a,b)=>a-b);
   const atm = strikeValues.reduce((best, value) => Math.abs(value-spot) < Math.abs(best-spot) ? value : best, strikeValues[0]);
@@ -306,9 +307,18 @@ async function getNiftyOptionSnapshot(env, accessToken) {
     const q = quoteResult.data?.[`NFO:${r.tradingsymbol}`] || {};
     return { strike: Number(r.strike), type: r.instrument_type, symbol: r.tradingsymbol,
       ltp: q.last_price ?? null, change: q.net_change ?? null, volume: q.volume ?? null,
-      oi: q.oi ?? q.open_interest ?? null, oiDayHigh: q.oi_day_high ?? null, oiDayLow: q.oi_day_low ?? null };
+      oi: q.oi ?? q.open_interest ?? null, oiDayHigh: q.oi_day_high ?? null, oiDayLow: q.oi_day_low ?? null,
+      exchangeTimestamp: q.timestamp ?? q.last_trade_time ?? null };
   }).sort((a,b)=>a.strike-b.strike || a.type.localeCompare(b.type));
-  return { underlying: "NIFTY 50", spot, expiry, atmStrike: atm, fetchedAt: new Date().toISOString(), chain };
+  const exchangeTimes = [spotQuote.timestamp || spotQuote.last_trade_time, ...chain.map(q => q.exchangeTimestamp)]
+    .map(value => value ? new Date(value).getTime() : NaN)
+    .filter(value => Number.isFinite(value));
+  // Use the oldest available timestamp so one fresh contract cannot mask stale chain quotes.
+  const exchangeDataTimestamp = exchangeTimes.length
+    ? new Date(Math.min(...exchangeTimes)).toISOString()
+    : null;
+  return { underlying: "NIFTY 50", spot, expiry, atmStrike: atm,
+    fetchedAt: new Date().toISOString(), exchangeDataTimestamp, chain };
 }
 
 function requireConfig(env) {

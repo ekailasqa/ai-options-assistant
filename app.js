@@ -10,7 +10,7 @@
   const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
   const OLD_KEY = "paperRealised";
   const TIMEZONE = "Asia/Kolkata";
-  let latestOptionSnapshot = { received: false, fresh: false, changed: false, fetchedAt: null };
+  let latestOptionSnapshot = { received: false, fresh: false, changed: false, fetchedAt: null, sessionWindow: false, exchangeStatus: "UNKNOWN", exchangeAgeMs: null };
 
   const $ = id => document.getElementById(id);
 
@@ -391,28 +391,28 @@
     }
   });
 
-  function updateMarket() {
-    const weekday = ["Mon", "Tue", "Wed", "Thu", "Fri"]
-      .includes(new Intl.DateTimeFormat("en-US", {
-        timeZone: TIMEZONE,
-        weekday: "short"
-      }).format(new Date()));
-
+  function isNseSessionWindow(now = new Date()) {
+    const weekday = ["Mon", "Tue", "Wed", "Thu", "Fri"].includes(
+      new Intl.DateTimeFormat("en-US", { timeZone: TIMEZONE, weekday: "short" }).format(now)
+    );
     const parts = new Intl.DateTimeFormat("en-GB", {
-      timeZone: TIMEZONE,
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23"
-    }).format(new Date()).split(":").map(Number);
-
+      timeZone: TIMEZONE, hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+    }).format(now).split(":").map(Number);
     const minutes = parts[0] * 60 + parts[1];
-
-    $("marketStatus").textContent =
-      weekday && minutes >= 555 && minutes < 930
-        ? "NSE session window · 09:15–15:30 IST"
-        : "Outside NSE session · quote snapshots may be unchanged";
+    return weekday && minutes >= 555 && minutes < 930;
   }
 
+  function updateMarket() {
+    const inWindow = isNseSessionWindow();
+    const status = latestOptionSnapshot.exchangeStatus;
+    const labels = {
+      LIVE: "LIVE · exchange quote timestamp recent",
+      DELAYED: "DELAYED · exchange quote timestamp old",
+      CLOSED: "MARKET CLOSED · outside NSE session window",
+      UNKNOWN: inWindow ? "SESSION WINDOW · awaiting exchange timestamp" : "MARKET CLOSED · outside NSE session window"
+    };
+    if ($("marketStatus")) $("marketStatus").textContent = labels[status] || labels.UNKNOWN;
+  }
 
 
   // Zerodha integration is deliberately backend-mediated. Browser never receives Kite API secret/access token.
@@ -518,6 +518,12 @@
       const fmtPct = value => value == null ? "—" : (value > 0 ? "+" : "") + value.toFixed(2) + "%";
       const ageMs = Date.now() - new Date(data.fetchedAt).getTime();
       const fresh = Number.isFinite(ageMs) && ageMs >= -60000 && ageMs <= 180000;
+      const exchangeTime = data.exchangeDataTimestamp ? new Date(data.exchangeDataTimestamp).getTime() : NaN;
+      const exchangeAgeMs = Date.now() - exchangeTime;
+      const sessionWindow = isNseSessionWindow();
+      const exchangeTimestampValid = Number.isFinite(exchangeAgeMs) && exchangeAgeMs >= -60000;
+      const exchangeStatus = !sessionWindow ? "CLOSED" :
+        (!exchangeTimestampValid ? "UNKNOWN" : (exchangeAgeMs <= 180000 ? "LIVE" : "DELAYED"));
       let changed = false;
       $("optionChainBody").innerHTML = rows.map(r => {
         const ceOi = n(r.CE?.oi), peOi = n(r.PE?.oi);
@@ -564,16 +570,20 @@
       const ceClass = maxCe ? classify(n(maxCe.CE?.oi)-n(previous[String(maxCe.strike)]?.CE), n(maxCe.CE?.ltp), n(previous[String(maxCe.strike)]?.CEltp)) : "Unavailable";
       const peClass = maxPe ? classify(n(maxPe.PE?.oi)-n(previous[String(maxPe.strike)]?.PE), n(maxPe.PE?.ltp), n(previous[String(maxPe.strike)]?.PEltp)) : "Unavailable";
       const dailyOi = "Exchange-reported daily Change in OI: unavailable from this quote response";
-      latestOptionSnapshot = { received: true, fresh, changed, fetchedAt: data.fetchedAt };
+      latestOptionSnapshot = { received: true, fresh, changed, fetchedAt: data.fetchedAt, sessionWindow, exchangeStatus, exchangeAgeMs };
+      updateMarket();
       const ageText = Number.isFinite(ageMs) && ageMs >= 0 ? Math.floor(ageMs / 1000) + " sec old" : "timestamp unavailable";
-      const activityRead = !fresh ? "Signal gate: BLOCKED — stale or invalid quote timestamp" :
+      const exchangeAgeText = exchangeTimestampValid ? Math.max(0, Math.floor(exchangeAgeMs / 1000)) + " sec old" : "not supplied by Kite";
+      const activityRead = !sessionWindow ? "Signal gate: BLOCKED — outside NSE session window" :
+        (exchangeStatus !== "LIVE" ? `Signal gate: BLOCKED — exchange data ${exchangeStatus.toLowerCase()}` :
+        (!fresh ? "Signal gate: BLOCKED — API response timestamp is stale" :
         (!changed ? "Signal gate: BLOCKED — no material change from previous snapshot" :
-        "Signal gate: quote snapshot changed; other confirmations still required");
+        "Signal gate: quote snapshot changed; other confirmations still required")));
       if ($("optionChainMetrics")) $("optionChainMetrics").innerHTML =
-        `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Total CE volume: ${fmtInt(totalCeVol)} · Total PE volume: ${fmtInt(totalPeVol)}<br>Potential resistance OI concentration: ${ceWall} · Potential support OI concentration: ${peWall}<br>Largest CE OI strike read: ${ceClass}<br>Largest PE OI strike read: ${peClass}<br>${oiRead}<br>${dailyOi}<br>Quote freshness: ${fresh ? "Fresh snapshot" : "Stale / timestamp unavailable"} · Age: ${ageText}<br>Snapshot activity: ${changed ? "Changed" : "Unchanged / baseline only"}<br><strong>${activityRead}</strong><br><small>OI concentrations are not guaranteed support/resistance. Build-up labels compare OI and premium across refreshes only; they are not exchange-reported daily classifications.</small>`;
+        `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Total CE volume: ${fmtInt(totalCeVol)} · Total PE volume: ${fmtInt(totalPeVol)}<br>Potential resistance OI concentration: ${ceWall} · Potential support OI concentration: ${peWall}<br>Largest CE OI strike read: ${ceClass}<br>Largest PE OI strike read: ${peClass}<br>${oiRead}<br>${dailyOi}<br>API response: ${fresh ? "recent" : "stale / invalid"} · ${ageText}<br>Exchange quote timestamp: ${exchangeAgeText} · Status: ${exchangeStatus}<br>Snapshot activity: ${changed ? "Changed" : "Unchanged / baseline only"}<br><strong>${activityRead}</strong><br><small>OI concentrations are not guaranteed support/resistance. Build-up labels compare OI and premium across refreshes only; they are not exchange-reported daily classifications.</small>`;
       next.pcr = pcr;
       localStorage.setItem(baselineKey, JSON.stringify(next));
-      $("optionChainStatus").textContent = "Kite quote snapshot received at " + new Date(data.fetchedAt).toLocaleTimeString("en-IN") + (fresh ? ". " + ageText + "." : ". Warning: snapshot may be stale.") + (changed ? " Market fields changed." : " No material market-field change detected.") + " ΔOI is consecutive-refresh change only.";
+      $("optionChainStatus").textContent = "Kite quote snapshot received at " + new Date(data.fetchedAt).toLocaleTimeString("en-IN") + (fresh ? ". API response " + ageText + "." : ". Warning: API response may be stale.") + " Exchange data: " + exchangeStatus + "." + (changed ? " Market fields changed." : " No material market-field change detected.") + " ΔOI is consecutive-refresh change only.";
     } catch (error) { $("optionChainStatus").textContent = "Could not load option quotes: " + error.message; }
   }
 
@@ -709,11 +719,13 @@
     let decision = "NO TRADE", reason = "Signals are mixed or insufficient; wait for clearer confirmation.";
     if (score >= 3 && vals[4] === 1) { decision = "CE BIAS"; reason = "Bullish confluence with directional option-chain confirmation."; }
     else if (score <= -3 && vals[4] === -1) { decision = "PE BIAS"; reason = "Bearish confluence with directional option-chain confirmation."; }
-    if (!latestOptionSnapshot.received || !latestOptionSnapshot.fresh || !latestOptionSnapshot.changed) {
+    if (!latestOptionSnapshot.received || !latestOptionSnapshot.sessionWindow || latestOptionSnapshot.exchangeStatus !== "LIVE" || !latestOptionSnapshot.fresh || !latestOptionSnapshot.changed) {
       decision = "NO TRADE";
-      reason = !latestOptionSnapshot.received ? "Refresh the Kite option chain first. No verified quote snapshot is available." :
-        (!latestOptionSnapshot.fresh ? "Latest Kite quote snapshot is stale or has an invalid timestamp." :
-        "Kite option-chain fields have not changed since the previous snapshot; wait for a new market update.");
+      reason = !latestOptionSnapshot.received ? "Refresh the Kite option chain first. No quote snapshot is available." :
+        (!latestOptionSnapshot.sessionWindow ? "NSE regular-session window is closed. Intraday signals are disabled." :
+        (latestOptionSnapshot.exchangeStatus !== "LIVE" ? `Kite exchange quote timestamp is ${latestOptionSnapshot.exchangeStatus.toLowerCase()} or unavailable.` :
+        (!latestOptionSnapshot.fresh ? "Worker API response timestamp is stale or invalid." :
+        "Kite option-chain fields have not changed since the previous snapshot; wait for a new market update.")));
     }
     if (!(premium > 0) || !(stop > 0) || !(risk > 0)) { decision = "NO TRADE"; reason = "Enter a valid option premium, stop distance and risk limit to calculate paper quantity."; }
     const qty = decision === "NO TRADE" ? 0 : Math.floor(risk / stop);
