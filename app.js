@@ -545,8 +545,19 @@
       const peWallLtpChange = maxPe && n(previous[String(maxPe.strike)]?.PEltp) != null && n(maxPe.PE?.ltp) != null ? n(maxPe.PE.ltp)-n(previous[String(maxPe.strike)].PEltp) : null;
       const oiRead = ceDeltaCount && peDeltaCount ? `Snapshot ΔOI totals: CE ${fmtDelta(ceOiDeltaTotal)} · PE ${fmtDelta(peOiDeltaTotal)}` : "Snapshot ΔOI baseline saved; refresh again to compare.";
       const pcrRead = pcr == null ? "PCR unavailable" : `PCR ${pcr.toFixed(2)}${pcrDelta == null ? "" : ` (${pcrDelta>0?"+":""}${pcrDelta.toFixed(3)} vs previous)`}`;
+      const classify = (oiDelta, premiumNow, premiumBefore) => {
+        if (oiDelta == null || premiumNow == null || premiumBefore == null || oiDelta === 0 || premiumNow === premiumBefore) return "Unclear / no change";
+        if (oiDelta > 0 && premiumNow > premiumBefore) return "Long buildup (OI↑, premium↑)";
+        if (oiDelta > 0 && premiumNow < premiumBefore) return "Short buildup (OI↑, premium↓)";
+        if (oiDelta < 0 && premiumNow > premiumBefore) return "Short covering (OI↓, premium↑)";
+        if (oiDelta < 0 && premiumNow < premiumBefore) return "Long unwinding (OI↓, premium↓)";
+        return "Unclear";
+      };
+      const ceClass = maxCe ? classify(n(maxCe.CE?.oi)-n(previous[String(maxCe.strike)]?.CE), n(maxCe.CE?.ltp), n(previous[String(maxCe.strike)]?.CEltp)) : "Unavailable";
+      const peClass = maxPe ? classify(n(maxPe.PE?.oi)-n(previous[String(maxPe.strike)]?.PE), n(maxPe.PE?.ltp), n(previous[String(maxPe.strike)]?.PEltp)) : "Unavailable";
+      const dailyOi = "Exchange-reported daily Change in OI: unavailable from this quote response";
       if ($("optionChainMetrics")) $("optionChainMetrics").innerHTML =
-        `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Total CE volume: ${fmtInt(totalCeVol)} · Total PE volume: ${fmtInt(totalPeVol)}<br>Largest CE OI strike: ${ceWall} · Largest PE OI strike: ${peWall}<br>${oiRead}<br>Quote freshness: ${fresh ? "Fresh snapshot" : "Stale / timestamp unavailable"}<br><small>OI walls are concentration markers, not guaranteed support/resistance. Snapshot ΔOI is not exchange-reported day change.</small>`;
+        `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Total CE volume: ${fmtInt(totalCeVol)} · Total PE volume: ${fmtInt(totalPeVol)}<br>Potential resistance OI concentration: ${ceWall} · Potential support OI concentration: ${peWall}<br>Largest CE OI strike read: ${ceClass}<br>Largest PE OI strike read: ${peClass}<br>${oiRead}<br>${dailyOi}<br>Quote freshness: ${fresh ? "Fresh snapshot" : "Stale / timestamp unavailable"}<br><small>OI concentrations are not guaranteed support/resistance. Build-up labels compare OI and premium across refreshes only; they are not exchange-reported daily classifications.</small>`;
       next.pcr = pcr;
       localStorage.setItem(baselineKey, JSON.stringify(next));
       $("optionChainStatus").textContent = "Kite quote snapshot received at " + new Date(data.fetchedAt).toLocaleTimeString("en-IN") + (fresh ? ". Snapshot is recent." : ". Warning: snapshot may be stale.") + " ΔOI is consecutive-refresh change only.";

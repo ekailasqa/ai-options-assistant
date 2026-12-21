@@ -38,3 +38,10 @@ This software is provided for educational/testing purposes and does not provide 
 - Snapshot OI change is explicitly not represented as exchange-reported day change.
 - GIFT NIFTY and TradingView remain manual inputs; no unsupported external scraping.
 - No IV estimation and no real order placement.
+
+
+## V9.4 additions
+- Adds OI/premium snapshot-based buildup labels at the largest displayed CE and PE OI concentration strikes.
+- Labels largest CE OI concentration as potential resistance and largest PE OI concentration as potential support, with explicit non-guarantee disclaimer.
+- Explicitly reports that exchange-reported daily Change in OI is unavailable from the current Kite quote response; no fabricated day-change values.
+- Preserves quote freshness checks, PCR, totals, manual external inputs and paper-only operation.
