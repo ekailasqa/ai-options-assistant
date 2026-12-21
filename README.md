@@ -39,3 +39,11 @@ The Worker should use the configured `KITE_SESSIONS` KV binding for server-side 
 
 ## Safety
 Paper trading remains enabled. Real order placement is disabled. This frontend does not store your API secret or access token. Keep all credentials private.
+
+
+## V9.7 capital planner configuration
+- Live market data / manual execution workflow; no broker order placement is implemented or enabled.
+- Initial options allocation: INR 10,000; INR 15,000 reserve remains unallocated.
+- Proposed paper risk cap: INR 100 per trade; daily loss stop: INR 200; maximum two recorded trades per day.
+- Position sizing rounds down to whole lots using the lot size entered by the user. Verify the current contract lot size before calculating.
+- The calculator is a planning aid only; actual losses can exceed planned risk due to slippage, gaps and charges.
