@@ -263,7 +263,7 @@ async function kiteGet(path, env, accessToken) {
 
 async function getNiftyOptionSnapshot(env, accessToken) {
   // Instrument master is cached in KV for one day; tokens/symbols are refreshed daily.
-  const cacheKey = "instrument-master:NFO";
+  const cacheKey = "instrument-master:NFO:v2";
   let rows;
   const cached = await env.KITE_SESSIONS.get(cacheKey);
   if (cached) {
@@ -280,7 +280,12 @@ async function getNiftyOptionSnapshot(env, accessToken) {
     rows = lines.map(line => {
       const cols = line.split(",");
       const row = {}; headers.forEach((h, i) => row[h] = cols[i] || ""); return row;
-    }).filter(r => r.name === "NIFTY" && (r.instrument_type === "CE" || r.instrument_type === "PE"));
+    }).filter(r =>
+      String(r.tradingsymbol || "").startsWith("NIFTY") &&
+      r.segment === "NFO-OPT" &&
+      r.exchange === "NFO" &&
+      (r.instrument_type === "CE" || r.instrument_type === "PE")
+    );
     await env.KITE_SESSIONS.put(cacheKey, JSON.stringify(rows), { expirationTtl: 86400 });
   }
   const today = new Date().toISOString().slice(0, 10);

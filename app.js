@@ -501,10 +501,37 @@
       $("niftySpot").textContent = "₹" + fmtMoney(data.spot);
       $("niftyMarketTime").textContent = "Snapshot: " + new Date(data.fetchedAt).toLocaleTimeString("en-IN");
       $("optionExpiry").textContent = "Expiry " + data.expiry + " · ATM " + data.atmStrike;
+
       const map = new Map();
       (data.chain || []).forEach(q => { const row = map.get(q.strike) || {strike:q.strike}; row[q.type] = q; map.set(q.strike,row); });
-      $("optionChainBody").innerHTML = [...map.values()].map(r => `<tr><td>${r.CE?.ltp == null ? "—" : fmtMoney(r.CE.ltp)}</td><td>${r.CE?.oi == null ? "—" : Number(r.CE.oi).toLocaleString("en-IN")}</td><th>${r.strike}</th><td>${r.PE?.oi == null ? "—" : Number(r.PE.oi).toLocaleString("en-IN")}</td><td>${r.PE?.ltp == null ? "—" : fmtMoney(r.PE.ltp)}</td></tr>`).join("") || `<tr><td colspan="5">No option quotes returned.</td></tr>`;
-      $("optionChainStatus").textContent = "Kite quote snapshot received. Refresh manually for the latest snapshot; market data may be unavailable outside exchange hours.";
+      const rows = [...map.values()].sort((a,b) => Number(a.strike)-Number(b.strike));
+      const baselineKey = "aiOptionsOiBaselineV92:" + String(data.expiry || "");
+      let previous = {};
+      try { previous = JSON.parse(localStorage.getItem(baselineKey) || "{}"); } catch (_) { previous = {}; }
+      let totalCeOi = 0, totalPeOi = 0, totalCeVol = 0, totalPeVol = 0;
+      const next = {};
+      const n = value => Number.isFinite(Number(value)) ? Number(value) : null;
+      const fmtInt = value => value == null ? "—" : Math.round(value).toLocaleString("en-IN");
+      const fmtDelta = value => value == null ? "—" : (value > 0 ? "+" : "") + Math.round(value).toLocaleString("en-IN");
+      $("optionChainBody").innerHTML = rows.map(r => {
+        const ceOi = n(r.CE?.oi), peOi = n(r.PE?.oi);
+        const ceVol = n(r.CE?.volume), peVol = n(r.PE?.volume);
+        const key = String(r.strike);
+        const cePrev = n(previous[key]?.CE), pePrev = n(previous[key]?.PE);
+        const ceDelta = ceOi == null || cePrev == null ? null : ceOi-cePrev;
+        const peDelta = peOi == null || pePrev == null ? null : peOi-pePrev;
+        if (ceOi != null) totalCeOi += ceOi;
+        if (peOi != null) totalPeOi += peOi;
+        if (ceVol != null) totalCeVol += ceVol;
+        if (peVol != null) totalPeVol += peVol;
+        next[key] = {CE:ceOi,PE:peOi};
+        return `<tr><td>${r.CE?.ltp == null ? "—" : fmtMoney(r.CE.ltp)}</td><td>${fmtInt(ceVol)}</td><td>${fmtInt(ceOi)}</td><td>${fmtDelta(ceDelta)}</td><th>${r.strike}</th><td>${fmtDelta(peDelta)}</td><td>${fmtInt(peOi)}</td><td>${fmtInt(peVol)}</td><td>${r.PE?.ltp == null ? "—" : fmtMoney(r.PE.ltp)}</td></tr>`;
+      }).join("") || `<tr><td colspan="9">No option quotes returned.</td></tr>`;
+      const pcr = totalCeOi > 0 ? totalPeOi/totalCeOi : null;
+      if ($("optionChainMetrics")) $("optionChainMetrics").innerHTML =
+        `<strong>Displayed-chain metrics</strong><br>PCR (PE OI ÷ CE OI): ${pcr == null ? "—" : pcr.toFixed(2)}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Total CE volume: ${fmtInt(totalCeVol)} · Total PE volume: ${fmtInt(totalPeVol)}<br>ΔOI baseline: ${Object.keys(previous).length ? "previous browser refresh" : "baseline saved; refresh again to calculate ΔOI"}`;
+      localStorage.setItem(baselineKey, JSON.stringify(next));
+      $("optionChainStatus").textContent = "Kite quote snapshot received at " + new Date(data.fetchedAt).toLocaleTimeString("en-IN") + ". ΔOI compares this snapshot with the previous refresh in this browser; it is not exchange-reported day change.";
     } catch (error) { $("optionChainStatus").textContent = "Could not load option quotes: " + error.message; }
   }
 
