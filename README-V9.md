@@ -30,3 +30,11 @@
 - Maximum paper entries/day: 3.
 
 This software is provided for educational/testing purposes and does not provide investment advice.
+
+
+## V9.3 additions
+- Adds manual TradingView RSI 14 input to confluence scoring.
+- Displays PCR trend, largest displayed CE/PE OI concentration strikes, snapshot-to-snapshot OI deltas, and quote freshness.
+- Snapshot OI change is explicitly not represented as exchange-reported day change.
+- GIFT NIFTY and TradingView remain manual inputs; no unsupported external scraping.
+- No IV estimation and no real order placement.

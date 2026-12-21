@@ -505,33 +505,51 @@
       const map = new Map();
       (data.chain || []).forEach(q => { const row = map.get(q.strike) || {strike:q.strike}; row[q.type] = q; map.set(q.strike,row); });
       const rows = [...map.values()].sort((a,b) => Number(a.strike)-Number(b.strike));
-      const baselineKey = "aiOptionsOiBaselineV92:" + String(data.expiry || "");
+      const baselineKey = "aiOptionsOiBaselineV93:" + String(data.expiry || "");
       let previous = {};
       try { previous = JSON.parse(localStorage.getItem(baselineKey) || "{}"); } catch (_) { previous = {}; }
       let totalCeOi = 0, totalPeOi = 0, totalCeVol = 0, totalPeVol = 0;
+      let ceOiDeltaTotal = 0, peOiDeltaTotal = 0, ceDeltaCount = 0, peDeltaCount = 0;
       const next = {};
       const n = value => Number.isFinite(Number(value)) ? Number(value) : null;
       const fmtInt = value => value == null ? "—" : Math.round(value).toLocaleString("en-IN");
       const fmtDelta = value => value == null ? "—" : (value > 0 ? "+" : "") + Math.round(value).toLocaleString("en-IN");
+      const fmtPct = value => value == null ? "—" : (value > 0 ? "+" : "") + value.toFixed(2) + "%";
+      const ageMs = Date.now() - new Date(data.fetchedAt).getTime();
+      const fresh = Number.isFinite(ageMs) && ageMs >= -60000 && ageMs <= 180000;
       $("optionChainBody").innerHTML = rows.map(r => {
         const ceOi = n(r.CE?.oi), peOi = n(r.PE?.oi);
         const ceVol = n(r.CE?.volume), peVol = n(r.PE?.volume);
+        const ceLtp = n(r.CE?.ltp), peLtp = n(r.PE?.ltp);
         const key = String(r.strike);
-        const cePrev = n(previous[key]?.CE), pePrev = n(previous[key]?.PE);
+        const prev = previous[key] || {};
+        const cePrev = n(prev.CE), pePrev = n(prev.PE);
         const ceDelta = ceOi == null || cePrev == null ? null : ceOi-cePrev;
         const peDelta = peOi == null || pePrev == null ? null : peOi-pePrev;
         if (ceOi != null) totalCeOi += ceOi;
         if (peOi != null) totalPeOi += peOi;
         if (ceVol != null) totalCeVol += ceVol;
         if (peVol != null) totalPeVol += peVol;
-        next[key] = {CE:ceOi,PE:peOi};
-        return `<tr><td>${r.CE?.ltp == null ? "—" : fmtMoney(r.CE.ltp)}</td><td>${fmtInt(ceVol)}</td><td>${fmtInt(ceOi)}</td><td>${fmtDelta(ceDelta)}</td><th>${r.strike}</th><td>${fmtDelta(peDelta)}</td><td>${fmtInt(peOi)}</td><td>${fmtInt(peVol)}</td><td>${r.PE?.ltp == null ? "—" : fmtMoney(r.PE.ltp)}</td></tr>`;
+        if (ceDelta != null) { ceOiDeltaTotal += ceDelta; ceDeltaCount++; }
+        if (peDelta != null) { peOiDeltaTotal += peDelta; peDeltaCount++; }
+        next[key] = {CE:ceOi,PE:peOi,CEltp:ceLtp,PEltp:peLtp};
+        return `<tr><td>${ceLtp == null ? "—" : fmtMoney(ceLtp)}</td><td>${fmtInt(ceVol)}</td><td>${fmtInt(ceOi)}</td><td>${fmtDelta(ceDelta)}</td><th>${r.strike}</th><td>${fmtDelta(peDelta)}</td><td>${fmtInt(peOi)}</td><td>${fmtInt(peVol)}</td><td>${peLtp == null ? "—" : fmtMoney(peLtp)}</td></tr>`;
       }).join("") || `<tr><td colspan="9">No option quotes returned.</td></tr>`;
       const pcr = totalCeOi > 0 ? totalPeOi/totalCeOi : null;
+      const prevPCR = Number(previous.pcr);
+      const pcrDelta = Number.isFinite(prevPCR) && pcr != null ? pcr-prevPCR : null;
+      const maxCe = rows.reduce((a,b) => n(b.CE?.oi) > n(a?.CE?.oi) ? b : a, null);
+      const maxPe = rows.reduce((a,b) => n(b.PE?.oi) > n(a?.PE?.oi) ? b : a, null);
+      const ceWall = maxCe ? maxCe.strike : "—", peWall = maxPe ? maxPe.strike : "—";
+      const ceWallLtpChange = maxCe && n(previous[String(maxCe.strike)]?.CEltp) != null && n(maxCe.CE?.ltp) != null ? n(maxCe.CE.ltp)-n(previous[String(maxCe.strike)].CEltp) : null;
+      const peWallLtpChange = maxPe && n(previous[String(maxPe.strike)]?.PEltp) != null && n(maxPe.PE?.ltp) != null ? n(maxPe.PE.ltp)-n(previous[String(maxPe.strike)].PEltp) : null;
+      const oiRead = ceDeltaCount && peDeltaCount ? `Snapshot ΔOI totals: CE ${fmtDelta(ceOiDeltaTotal)} · PE ${fmtDelta(peOiDeltaTotal)}` : "Snapshot ΔOI baseline saved; refresh again to compare.";
+      const pcrRead = pcr == null ? "PCR unavailable" : `PCR ${pcr.toFixed(2)}${pcrDelta == null ? "" : ` (${pcrDelta>0?"+":""}${pcrDelta.toFixed(3)} vs previous)`}`;
       if ($("optionChainMetrics")) $("optionChainMetrics").innerHTML =
-        `<strong>Displayed-chain metrics</strong><br>PCR (PE OI ÷ CE OI): ${pcr == null ? "—" : pcr.toFixed(2)}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Total CE volume: ${fmtInt(totalCeVol)} · Total PE volume: ${fmtInt(totalPeVol)}<br>ΔOI baseline: ${Object.keys(previous).length ? "previous browser refresh" : "baseline saved; refresh again to calculate ΔOI"}`;
+        `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Total CE volume: ${fmtInt(totalCeVol)} · Total PE volume: ${fmtInt(totalPeVol)}<br>Largest CE OI strike: ${ceWall} · Largest PE OI strike: ${peWall}<br>${oiRead}<br>Quote freshness: ${fresh ? "Fresh snapshot" : "Stale / timestamp unavailable"}<br><small>OI walls are concentration markers, not guaranteed support/resistance. Snapshot ΔOI is not exchange-reported day change.</small>`;
+      next.pcr = pcr;
       localStorage.setItem(baselineKey, JSON.stringify(next));
-      $("optionChainStatus").textContent = "Kite quote snapshot received at " + new Date(data.fetchedAt).toLocaleTimeString("en-IN") + ". ΔOI compares this snapshot with the previous refresh in this browser; it is not exchange-reported day change.";
+      $("optionChainStatus").textContent = "Kite quote snapshot received at " + new Date(data.fetchedAt).toLocaleTimeString("en-IN") + (fresh ? ". Snapshot is recent." : ". Warning: snapshot may be stale.") + " ΔOI is consecutive-refresh change only.";
     } catch (error) { $("optionChainStatus").textContent = "Could not load option quotes: " + error.message; }
   }
 
@@ -665,18 +683,18 @@
     const stop = Number($("v9Stop")?.value || 0);
     const risk = Math.min(150, Math.max(0, Number($("v9Risk")?.value || 0)));
     let decision = "NO TRADE", reason = "Signals are mixed or insufficient; wait for clearer confirmation.";
-    if (score >= 3 && vals[3] === 1) { decision = "CE BIAS"; reason = "Bullish confluence with option-chain confirmation."; }
-    else if (score <= -3 && vals[3] === -1) { decision = "PE BIAS"; reason = "Bearish confluence with option-chain confirmation."; }
+    if (score >= 3 && vals[4] === 1) { decision = "CE BIAS"; reason = "Bullish confluence with option-chain confirmation."; }
+    else if (score <= -3 && vals[4] === -1) { decision = "PE BIAS"; reason = "Bearish confluence with option-chain confirmation."; }
     if (!(premium > 0) || !(stop > 0) || !(risk > 0)) { decision = "NO TRADE"; reason = "Enter a valid option premium, stop distance and risk limit to calculate paper quantity."; }
     const qty = decision === "NO TRADE" ? 0 : Math.floor(risk / stop);
     if (qty < 1 && decision !== "NO TRADE") { decision = "NO TRADE"; reason = "Stop distance exceeds the risk budget; quantity would be zero."; }
     const out = $("v9DecisionResult");
-    if (out) out.innerHTML = `<strong>Decision: ${decision}</strong><br>Confluence score: ${score > 0 ? "+" : ""}${score} / +4 to −4<br>${reason}<br>${decision === "NO TRADE" ? "Paper quantity: 0" : `Paper quantity: ${qty} units (risk estimate ₹${(qty*stop).toFixed(2)})`}<br><small>Calculated locally at ${new Date().toLocaleTimeString("en-IN")}. Not an execution instruction.</small>`;
+    if (out) out.innerHTML = `<strong>Decision: ${decision}</strong><br>Confluence score: ${score > 0 ? "+" : ""}${score} / +5 to −5<br>${reason}<br>${decision === "NO TRADE" ? "Paper quantity: 0" : `Paper quantity: ${qty} units (risk estimate ₹${(qty*stop).toFixed(2)})`}<br><small>Calculated locally at ${new Date().toLocaleTimeString("en-IN")}. Not an execution instruction.</small>`;
   }
   function initV9() {
     $("v9AnalyzeBtn")?.addEventListener("click", analyseV9);
     $("v9ResetBtn")?.addEventListener("click", () => {
-      ["v9Oi","v9Trend","v9Gift","v9Chain"].forEach(id => { if ($(id)) $(id).value = "0"; });
+      ["v9Oi","v9Trend","v9Rsi","v9Gift","v9Chain"].forEach(id => { if ($(id)) $(id).value = "0"; });
       if ($("v9Premium")) $("v9Premium").value = "";
       if ($("v9Stop")) $("v9Stop").value = "5";
       if ($("v9Risk")) $("v9Risk").value = "150";
