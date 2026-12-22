@@ -61,3 +61,13 @@ This software is provided for educational/testing purposes and does not provide 
 - Blocks paper CE/PE bias outside the weekday NSE regular-session time window or unless a recent exchange quote timestamp is available.
 - NSE holiday calendars are not embedded; a weekday session window is not proof that the exchange is open.
 - Still uses on-demand Kite quote snapshots, not WebSocket streaming.
+
+
+## V9.7 — Exchange timestamp and session baseline guard
+- Normalizes numeric Kite exchange timestamps as epoch seconds or milliseconds, and accepts ISO date strings.
+- Displays the exchange timestamp as an IST date/time rather than treating epoch seconds as an age.
+- Uses a new baseline key scoped to NSE trading date and option expiry.
+- Suppresses OI/PCR snapshot deltas outside the NSE session.
+- The first in-session snapshot initializes the baseline; it does not label overnight changes as intraday OI activity.
+- Same-session comparisons begin only on subsequent refreshes.
+- Keeps all broker functionality read-only; real order placement remains disabled.

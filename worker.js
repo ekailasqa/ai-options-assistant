@@ -308,9 +308,9 @@ async function getNiftyOptionSnapshot(env, accessToken) {
     return { strike: Number(r.strike), type: r.instrument_type, symbol: r.tradingsymbol,
       ltp: q.last_price ?? null, change: q.net_change ?? null, volume: q.volume ?? null,
       oi: q.oi ?? q.open_interest ?? null, oiDayHigh: q.oi_day_high ?? null, oiDayLow: q.oi_day_low ?? null,
-      exchangeTimestamp: q.timestamp ?? q.last_trade_time ?? null };
+      exchangeTimestamp: normalizeKiteTimestamp(q.timestamp ?? q.last_trade_time ?? null) };
   }).sort((a,b)=>a.strike-b.strike || a.type.localeCompare(b.type));
-  const exchangeTimes = [spotQuote.timestamp || spotQuote.last_trade_time, ...chain.map(q => q.exchangeTimestamp)]
+  const exchangeTimes = [normalizeKiteTimestamp(spotQuote.timestamp || spotQuote.last_trade_time), ...chain.map(q => q.exchangeTimestamp)]
     .map(value => value ? new Date(value).getTime() : NaN)
     .filter(value => Number.isFinite(value));
   // Use the oldest available timestamp so one fresh contract cannot mask stale chain quotes.
@@ -319,6 +319,19 @@ async function getNiftyOptionSnapshot(env, accessToken) {
     : null;
   return { underlying: "NIFTY 50", spot, expiry, atmStrike: atm,
     fetchedAt: new Date().toISOString(), exchangeDataTimestamp, chain };
+}
+
+
+function normalizeKiteTimestamp(value) {
+  if (value == null || value === "") return null;
+  if (typeof value === "number" || (typeof value === "string" && /^\\d+(\\.\\d+)?$/.test(value.trim()))) {
+    const raw = Number(value);
+    const milliseconds = raw < 1e12 ? raw * 1000 : raw;
+    const parsed = new Date(milliseconds);
+    return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null;
+  }
+  const parsed = new Date(value);
+  return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null;
 }
 
 function requireConfig(env) {
