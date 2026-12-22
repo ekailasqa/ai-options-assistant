@@ -527,7 +527,7 @@
       let totalCeOi = 0, totalPeOi = 0, totalCeVol = 0, totalPeVol = 0;
       let ceOiDeltaTotal = 0, peOiDeltaTotal = 0, ceDeltaCount = 0, peDeltaCount = 0;
       const next = {};
-      const n = value => Number.isFinite(Number(value)) ? Number(value) : null;
+      const n = value => value == null || value === "" ? null : (Number.isFinite(Number(value)) ? Number(value) : null);
       const fmtInt = value => value == null ? "—" : Math.round(value).toLocaleString("en-IN");
       const fmtDelta = value => value == null ? "—" : (value > 0 ? "+" : "") + Math.round(value).toLocaleString("en-IN");
       const fmtPct = value => value == null ? "—" : (value > 0 ? "+" : "") + value.toFixed(2) + "%";
@@ -535,11 +535,13 @@
       const fresh = Number.isFinite(ageMs) && ageMs >= -60000 && ageMs <= 180000;
       const parseExchangeTimestamp = value => {
         if (value == null || value === "") return NaN;
-        if (typeof value === "number" || (typeof value === "string" && /^\d+(\.\d+)?$/.test(value.trim()))) {
+        if (typeof value === "number" || (typeof value === "string" && /^\\d+(\\.\\d+)?$/.test(String(value).trim()))) {
           const raw = Number(value);
+          if (!Number.isFinite(raw) || raw <= 0) return NaN;
           return raw < 1e12 ? raw * 1000 : raw;
         }
-        return new Date(value).getTime();
+        const parsed = Date.parse(value);
+        return Number.isFinite(parsed) ? parsed : NaN;
       };
       const exchangeTime = parseExchangeTimestamp(data.exchangeDataTimestamp);
       const exchangeAgeMs = Date.now() - exchangeTime;

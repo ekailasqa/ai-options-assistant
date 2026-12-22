@@ -8,8 +8,8 @@ Upload the contents of this folder to the root of the GitHub Pages repository, r
 - `sw.js`
 - `manifest.webmanifest`
 - `market-hero.svg`
-- `icon-192.png`
-- `icon-512.png`
+- `icon-192.webp`
+- `icon-512.webp`
 
 ## Deploy on GitHub Pages (mobile)
 1. Open the repository in Chrome.

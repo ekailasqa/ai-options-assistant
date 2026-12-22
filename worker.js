@@ -274,6 +274,14 @@ function normalizeKiteTimestamp(value) {
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
+function firstValidKiteTimestamp(...values) {
+  for (const value of values) {
+    const normalized = normalizeKiteTimestamp(value);
+    if (normalized) return normalized;
+  }
+  return null;
+}
+
 async function getNiftyOptionSnapshot(env, accessToken) {
   // Instrument master is cached in KV for one day; tokens/symbols are refreshed daily.
   const cacheKey = "instrument-master:NFO:v2";
@@ -305,7 +313,7 @@ async function getNiftyOptionSnapshot(env, accessToken) {
   const expiries = [...new Set(rows.map(r => r.expiry).filter(e => e >= today))].sort();
   if (!expiries.length) throw new Error("No unexpired NIFTY options found in the instrument list.");
   const expiry = expiries[0];
-  const spotResult = await kiteGet("/quote/ltp?i=NSE%3ANIFTY%2050", env, accessToken);
+  const spotResult = await kiteGet("/quote?i=NSE%3ANIFTY%2050", env, accessToken);
   const spotQuote = spotResult.data?.["NSE:NIFTY 50"] || {};
   const spot = spotQuote.last_price;
   if (!Number.isFinite(spot)) throw new Error("NIFTY spot quote is not available from Kite.");
@@ -321,9 +329,10 @@ async function getNiftyOptionSnapshot(env, accessToken) {
     return { strike: Number(r.strike), type: r.instrument_type, symbol: r.tradingsymbol,
       ltp: q.last_price ?? null, change: q.net_change ?? null, volume: q.volume ?? null,
       oi: q.oi ?? q.open_interest ?? null, oiDayHigh: q.oi_day_high ?? null, oiDayLow: q.oi_day_low ?? null,
-      exchangeTimestamp: normalizeKiteTimestamp(q.timestamp ?? q.last_trade_time ?? null) };
+      exchangeTimestamp: firstValidKiteTimestamp(q.timestamp, q.last_trade_time) };
   }).sort((a,b)=>a.strike-b.strike || a.type.localeCompare(b.type));
-  const exchangeTimes = [normalizeKiteTimestamp(spotQuote.timestamp || spotQuote.last_trade_time), ...chain.map(q => q.exchangeTimestamp)]
+  const spotExchangeTimestamp = firstValidKiteTimestamp(spotQuote.timestamp, spotQuote.last_trade_time);
+  const exchangeTimes = [spotExchangeTimestamp, ...chain.map(q => q.exchangeTimestamp)]
     .map(value => value ? new Date(value).getTime() : NaN)
     .filter(value => Number.isFinite(value));
   // Use the oldest available timestamp so one fresh contract cannot mask stale chain quotes.
