@@ -15,8 +15,8 @@
  */
 
 const APP_CONFIG = Object.freeze({
-  application: "AI Trading Assistant",
-  version: "0.4.0",
+  application: "AI Options Assistant",
+  version: "10.0.0",
   broker: "Zerodha",
   markets: ["NIFTY 50", "SENSEX"],
   liveMarketData: "quote_snapshots",

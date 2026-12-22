@@ -11,6 +11,8 @@
   const OLD_KEY = "paperRealised";
   const TIMEZONE = "Asia/Kolkata";
   let latestOptionSnapshot = { received: false, fresh: false, changed: false, fetchedAt: null, sessionWindow: false, exchangeStatus: "UNKNOWN", exchangeAgeMs: null };
+  let latestChainData = [];
+  let latestChainMeta = { spot: null, expiry: null, atmStrike: null, fetchedAt: null, pcr: null };
 
   const $ = id => document.getElementById(id);
 
@@ -510,6 +512,8 @@
         cache:"no-store"
       });
       const data = await readBackendJson(response, "/api/zerodha/market");
+      latestChainData = Array.isArray(data.chain) ? data.chain : [];
+      latestChainMeta = { spot: data.spot ?? null, expiry: data.expiry ?? null, atmStrike: data.atmStrike ?? null, fetchedAt: data.fetchedAt ?? null, pcr: null };
       $("niftySpot").textContent = "₹" + fmtMoney(data.spot);
       $("niftyMarketTime").textContent = "Snapshot: " + new Date(data.fetchedAt).toLocaleTimeString("en-IN");
       $("optionExpiry").textContent = "Expiry " + data.expiry + " · ATM " + data.atmStrike;
@@ -591,6 +595,7 @@
         return `<tr><td>${ceLtp == null ? "—" : fmtMoney(ceLtp)}</td><td>${fmtInt(ceVol)}</td><td>${fmtInt(ceOi)}</td><td>${fmtDelta(ceDelta)}</td><th>${r.strike}</th><td>${fmtDelta(peDelta)}</td><td>${fmtInt(peOi)}</td><td>${fmtInt(peVol)}</td><td>${peLtp == null ? "—" : fmtMoney(peLtp)}</td></tr>`;
       }).join("") || `<tr><td colspan="9">No option quotes returned.</td></tr>`;
       const pcr = totalCeOi > 0 ? totalPeOi/totalCeOi : null;
+      latestChainMeta.pcr = pcr;
       const prevPCR = Number(previous.pcr);
       const pcrDelta = hasSessionBaseline && Number.isFinite(prevPCR) && pcr != null ? pcr-prevPCR : null;
       const maxCe = rows.reduce((a,b) => n(b.CE?.oi) > n(a?.CE?.oi) ? b : a, null);
@@ -765,6 +770,149 @@
   $("restoreFile")?.addEventListener("change", e => restoreTrades(e.target.files[0]));
 
 
+
+  // V10: transparent, deterministic paper-only decision support.
+  // External indicators are manually entered; the app does not claim to stream them.
+  const V10_KEY = "aiOptionsAssistantV10Settings";
+  const V10_DEFAULTS = { capital: 10000, riskPerTrade: 150, dailyLossLimit: 500, maxTrades: 3 };
+  function v10ReadSettings() {
+    try { return { ...V10_DEFAULTS, ...JSON.parse(localStorage.getItem(V10_KEY) || "{}") }; }
+    catch { return { ...V10_DEFAULTS }; }
+  }
+  function v10SaveSettings(s) {
+    localStorage.setItem(V10_KEY, JSON.stringify(s));
+  }
+  function v10Number(id) {
+    const el = $(id); if (!el || el.value.trim() === "") return null;
+    const n = Number(el.value); return Number.isFinite(n) ? n : null;
+  }
+  function v10Select(id, value) { const el = $(id); if (el) el.value = value; }
+  function v10Panel() {
+    if ($("v10Panel")) return;
+    const host = $("optionChainMetrics")?.parentElement || $("optionChainStatus")?.parentElement || document.querySelector("main") || document.body;
+    const panel = document.createElement("section");
+    panel.id = "v10Panel";
+    panel.className = "v10-panel";
+    panel.innerHTML = `
+      <style>
+        #v10Panel{margin:18px 0;padding:18px;border:1px solid var(--border,#334155);border-radius:16px;background:var(--card,#101827);color:var(--text,#e5e7eb);font:inherit}
+        #v10Panel *{box-sizing:border-box} #v10Panel h2{margin:0 0 6px;font-size:1.25rem}
+        #v10Panel .v10-muted{opacity:.75;font-size:.88rem;line-height:1.45}
+        #v10Panel .v10-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:10px;margin:12px 0}
+        #v10Panel label{display:flex;flex-direction:column;gap:5px;font-size:.85rem}
+        #v10Panel input,#v10Panel select{width:100%;min-height:40px;padding:8px 10px;border:1px solid #64748b;border-radius:8px;background:var(--input,#0b1220);color:inherit}
+        #v10Panel button{padding:10px 14px;border:0;border-radius:9px;cursor:pointer;font-weight:650;background:#2563eb;color:white}
+        #v10Panel button.secondary{background:#475569} #v10Panel .v10-card{padding:12px;border-radius:10px;background:rgba(127,127,127,.12);margin-top:10px}
+        #v10Panel .v10-status{font-weight:700} #v10Panel .v10-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px}
+        #v10Panel .v10-kpi{padding:10px;border-radius:9px;background:rgba(127,127,127,.10)}
+        #v10Panel .v10-kpi small{display:block;opacity:.72} #v10Panel .v10-kpi strong{display:block;margin-top:4px}
+      </style>
+      <h2>AI Options Assistant · V10</h2>
+      <div class="v10-muted">Deterministic decision support · Kite read-only · paper trading only. External indicators below are manual inputs, not live integrations.</div>
+      <div class="v10-card"><div class="v10-kpis">
+        <div class="v10-kpi"><small>Market data gate</small><strong id="v10DataGate">Waiting for Kite</strong></div>
+        <div class="v10-kpi"><small>Exchange status</small><strong id="v10Exchange">Unknown</strong></div>
+        <div class="v10-kpi"><small>Daily paper loss</small><strong id="v10DailyLoss">—</strong></div>
+        <div class="v10-kpi"><small>Trades today</small><strong id="v10TradesToday">—</strong></div>
+      </div></div>
+      <h3>Market confirmation inputs</h3>
+      <div class="v10-muted">Choose the observed direction from your external charts. Do not enter a direction unless confirmed on the source.</div>
+      <div class="v10-grid">
+        <label>StockMojo OI reading<select id="v10Oi"><option value="0">Neutral / unclear</option><option value="1">Bullish</option><option value="-1">Bearish</option></select></label>
+        <label>TradingView EMA + VWAP<select id="v10Trend"><option value="0">Mixed / unclear</option><option value="1">Bullish</option><option value="-1">Bearish</option></select></label>
+        <label>RSI 14<select id="v10Rsi"><option value="0">Neutral / unclear</option><option value="1">Bullish confirmation</option><option value="-1">Bearish confirmation</option></select></label>
+        <label>GIFT NIFTY context<select id="v10Gift"><option value="0">Neutral / unavailable</option><option value="1">Positive</option><option value="-1">Negative</option></select></label>
+        <label>Option-chain confirmation<select id="v10Chain"><option value="0">Unclear</option><option value="1">Bullish</option><option value="-1">Bearish</option></select></label>
+      </div>
+      <h3>Paper risk calculator</h3>
+      <div class="v10-grid">
+        <label>Option side<select id="v10Side"><option value="CE">CE</option><option value="PE">PE</option></select></label>
+        <label>Option premium / entry ₹<input id="v10Entry" type="number" min="0.05" step="0.05" placeholder="Enter observed LTP"></label>
+        <label>Stop distance (premium points)<input id="v10Stop" type="number" min="0.05" step="0.05" value="5"></label>
+        <label>Risk per trade ₹<input id="v10Risk" type="number" min="1" step="1" value="150"></label>
+        <label>Lot size / units per lot<input id="v10Lot" type="number" min="1" step="1" value="1"></label>
+        <label>Capital ₹<input id="v10Capital" type="number" min="1" step="100" value="10000"></label>
+      </div>
+      <div class="v10-grid">
+        <button id="v10Analyse">Analyse paper setup</button>
+        <button id="v10Reset" class="secondary" type="button">Reset inputs</button>
+      </div>
+      <div class="v10-card" aria-live="polite" id="v10Result"><strong>Decision: NO TRADE</strong><br>Enter confirmed market inputs and refresh Kite quotes during NSE market hours.</div>
+      <div class="v10-muted" style="margin-top:10px">Risk sizing uses premium stop distance × units. Estimated risk excludes slippage, brokerage, taxes and gaps. Quantity is rounded down to the selected lot size. No orders are sent to Zerodha.</div>`;
+    host.append(panel);
+    const settings = v10ReadSettings();
+    $("v10Capital").value = String(settings.capital);
+    $("v10Risk").value = String(settings.riskPerTrade);
+    $("v10Analyse").addEventListener("click", v10Analyse);
+    $("v10Reset").addEventListener("click", () => {
+      ["v10Oi","v10Trend","v10Rsi","v10Gift","v10Chain"].forEach(id => v10Select(id,"0"));
+      v10Select("v10Side","CE"); $("v10Entry").value=""; $("v10Stop").value="5";
+      $("v10Risk").value=String(settings.riskPerTrade); $("v10Lot").value="1";
+      $("v10Result").innerHTML="<strong>Decision: NO TRADE</strong><br>Inputs reset. Refresh Kite quotes and enter confirmed readings.";
+    });
+    ["v10Capital","v10Risk"].forEach(id => $(id).addEventListener("change", () => {
+      const s = v10ReadSettings(); s.capital = Math.max(1, Number($("v10Capital").value)||V10_DEFAULTS.capital);
+      s.riskPerTrade = Math.min(V10_DEFAULTS.riskPerTrade, Math.max(1, Number($("v10Risk").value)||V10_DEFAULTS.riskPerTrade));
+      v10SaveSettings(s);
+    }));
+    v10UpdateStatus();
+  }
+  function v10UpdateStatus() {
+    if (!$("v10Panel")) return;
+    const inSession = isNseSessionWindow();
+    const dataGood = latestOptionSnapshot.received && latestOptionSnapshot.sessionWindow &&
+      latestOptionSnapshot.exchangeStatus === "LIVE" && latestOptionSnapshot.fresh &&
+      latestOptionSnapshot.changed === true;
+    const loss = totalLoss(), count = todaysTrades().length;
+    $("v10DataGate").textContent = dataGood ? "Fresh · changed snapshot" : "BLOCKED / awaiting validation";
+    $("v10Exchange").textContent = latestOptionSnapshot.exchangeStatus || "UNKNOWN";
+    $("v10DailyLoss").textContent = money(loss) + " / " + money(DAILY_LIMIT);
+    $("v10TradesToday").textContent = count + " / " + MAX_TRADES;
+    if (!inSession) $("v10DataGate").textContent = "BLOCKED · market closed";
+  }
+  function v10Analyse() {
+    const values = ["v10Oi","v10Trend","v10Rsi","v10Gift","v10Chain"].map(id => Number($(id).value||0));
+    const score = values.reduce((a,b)=>a+b,0);
+    const side = $("v10Side").value;
+    const entry = v10Number("v10Entry"), stop = v10Number("v10Stop");
+    const risk = Math.min(V10_DEFAULTS.riskPerTrade, v10Number("v10Risk") || 0);
+    const capital = v10Number("v10Capital") || 0;
+    const lot = Math.max(1, Math.floor(v10Number("v10Lot") || 1));
+    const loss = totalLoss(), count = todaysTrades().length;
+    const sessionOK = isNseSessionWindow() && latestOptionSnapshot.sessionWindow;
+    const quoteOK = latestOptionSnapshot.received && latestOptionSnapshot.fresh &&
+      latestOptionSnapshot.exchangeStatus === "LIVE" && latestOptionSnapshot.changed;
+    const directional = side === "CE" ? score >= 3 && values[4] === 1 : score <= -3 && values[4] === -1;
+    let reason = "Signals are mixed or insufficient; wait for clearer confirmation.";
+    let decision = "NO TRADE";
+    if (!sessionOK) reason = "NSE regular session is closed. Intraday decision is blocked.";
+    else if (!quoteOK) reason = "Kite quote quality gate has not passed: require fresh API response, fresh exchange timestamps and a changed same-session snapshot.";
+    else if (loss >= DAILY_LIMIT) reason = "Daily paper loss limit reached.";
+    else if (count >= MAX_TRADES) reason = "Maximum three paper trades already recorded today.";
+    else if (!directional) reason = "Five-source confluence does not confirm the selected option side.";
+    else if (!(entry > 0) || !(stop > 0) || !(risk > 0) || !(capital > 0)) reason = "Enter valid premium, stop distance, risk and capital.";
+    else {
+      const unitsByRisk = Math.floor(risk / stop);
+      const unitsByCapital = Math.floor(capital / entry);
+      const rawUnits = Math.min(unitsByRisk, unitsByCapital);
+      const units = Math.floor(rawUnits / lot) * lot;
+      if (units < lot) reason = "Risk/capital budget cannot fund one selected lot at this stop distance.";
+      else {
+        decision = side + " PAPER SETUP";
+        reason = `Confluence ${score>0?"+":""}${score}/5. Estimated quantity ${units} units; stop-risk ₹${(units*stop).toFixed(2)}. Capital used approx. ₹${(units*entry).toFixed(2)}.`;
+      }
+    }
+    const out = $("v10Result");
+    out.innerHTML = `<strong>Decision: ${decision}</strong><br>Confluence score: ${score>0?"+":""}${score} / +5 to −5<br>${escapeHtml(reason)}<br><small>Calculated ${new Date().toLocaleTimeString("en-IN")}. This is paper-only decision support, not an execution instruction. No broker order is placed.</small>`;
+    v10UpdateStatus();
+  }
+  function initV10() {
+    v10Panel();
+    const oldRefresh = $("refreshOptionsBtn");
+    oldRefresh?.addEventListener("click", () => setTimeout(v10UpdateStatus, 1200));
+    setInterval(v10UpdateStatus, 15000);
+  }
+
   // V9: transparent, deterministic confluence scoring. External-source readings are user-entered.
   function analyseV9() {
     const ids = ["v9Oi", "v9Trend", "v9Rsi", "v9Gift", "v9Chain"];
@@ -803,6 +951,7 @@
 
   render();
   initV9();
+  initV10();
   updateMarket();
   renderImages();
   initKite();
