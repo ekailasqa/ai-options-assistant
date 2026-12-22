@@ -551,7 +551,8 @@
       let changed = false;
       $("optionChainBody").innerHTML = rows.map(r => {
         const ceOi = n(r.CE?.oi), peOi = n(r.PE?.oi);
-        const ceVol = n(r.CE?.volume), peVol = n(r.PE?.volume);
+        // Volume is intentionally disabled until Kite's unusually large raw values are verified.
+        const ceVol = null, peVol = null;
         const ceLtp = n(r.CE?.ltp), peLtp = n(r.PE?.ltp);
         const key = String(r.strike);
         const prev = previous[key] || {};
@@ -569,10 +570,9 @@
             ceOi !== cePrev || peOi !== pePrev ||
             (ceLtp != null && n(prev.CEltp) != null && ceLtp !== n(prev.CEltp)) ||
             (peLtp != null && n(prev.PEltp) != null && peLtp !== n(prev.PEltp)) ||
-            (ceVolNow != null && n(prev.CEvol) != null && ceVolNow !== n(prev.CEvol)) ||
-            (peVolNow != null && n(prev.PEvol) != null && peVolNow !== n(prev.PEvol))
+            false
           )) changed = true;
-        next[key] = {CE:ceOi,PE:peOi,CEltp:ceLtp,PEltp:peLtp,CEvol:ceVolNow,PEvol:peVolNow};
+        next[key] = {CE:ceOi,PE:peOi,CEltp:ceLtp,PEltp:peLtp};
         return `<tr><td>${ceLtp == null ? "—" : fmtMoney(ceLtp)}</td><td>${fmtInt(ceVol)}</td><td>${fmtInt(ceOi)}</td><td>${fmtDelta(ceDelta)}</td><th>${r.strike}</th><td>${fmtDelta(peDelta)}</td><td>${fmtInt(peOi)}</td><td>${fmtInt(peVol)}</td><td>${peLtp == null ? "—" : fmtMoney(peLtp)}</td></tr>`;
       }).join("") || `<tr><td colspan="9">No option quotes returned.</td></tr>`;
       const pcr = totalCeOi > 0 ? totalPeOi/totalCeOi : null;
@@ -610,7 +610,7 @@
         (!changed ? "Signal gate: BLOCKED — no material change from previous snapshot" :
         "Signal gate: quote snapshot changed; other confirmations still required"))));
       if ($("optionChainMetrics")) $("optionChainMetrics").innerHTML =
-        `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Total CE volume: ${fmtInt(totalCeVol)} · Total PE volume: ${fmtInt(totalPeVol)}<br>Potential resistance OI concentration: ${ceWall} · Potential support OI concentration: ${peWall}<br>Largest CE OI strike read: ${ceClass}<br>Largest PE OI strike read: ${peClass}<br>${oiRead}<br>${dailyOi}<br>API response: ${fresh ? "recent" : "stale / invalid"} · ${ageText}<br>Exchange quote timestamp: ${exchangeAgeText} · Status: ${exchangeStatus}<br>Snapshot activity: ${changed ? "Changed" : "Unchanged / baseline only"}<br>OI comparison: ${!sessionWindow ? "Overnight comparison suppressed" : (!hasSessionBaseline ? "First snapshot today — baseline initialized" : "Same-session baseline")}<br><strong>${activityRead}</strong><br><small>OI concentrations are not guaranteed support/resistance. Build-up labels compare OI and premium across refreshes only; they are not exchange-reported daily classifications.</small>`;
+        `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Volume: DISABLED — raw Kite volume values require validation<br>Potential resistance OI concentration: ${ceWall} · Potential support OI concentration: ${peWall}<br>Largest CE OI strike read: ${ceClass}<br>Largest PE OI strike read: ${peClass}<br>${oiRead}<br>${dailyOi}<br>API response: ${fresh ? "recent" : "stale / invalid"} · ${ageText}<br>Exchange quote timestamp: ${exchangeAgeText} · Status: ${exchangeStatus}<br>Snapshot activity: ${changed ? "Changed" : "Unchanged / baseline only"}<br>OI comparison: ${!sessionWindow ? "Overnight comparison suppressed" : (!hasSessionBaseline ? "First snapshot today — baseline initialized" : "Same-session baseline")}<br><strong>${activityRead}</strong><br><small>OI concentrations are not guaranteed support/resistance. Build-up labels compare OI and premium across refreshes only; they are not exchange-reported daily classifications.</small>`;
       next.pcr = pcr;
       if (sessionWindow) localStorage.setItem(baselineKey, JSON.stringify(next));
       $("optionChainStatus").textContent = "Kite quote snapshot received at " + new Date(data.fetchedAt).toLocaleTimeString("en-IN") +
@@ -619,7 +619,7 @@
         (!sessionWindow ? " Outside session: reference snapshot only; no intraday activity classification." :
           (!hasSessionBaseline ? " First in-session snapshot: baseline initialized." :
             (changed ? " Market fields changed since the previous in-session snapshot." : " No material market-field change detected."))) +
-        " ΔOI is same-session consecutive-refresh change only.";
+        " Volume is disabled pending raw-data validation. ΔOI is same-session consecutive-refresh change only.";
     } catch (error) { $("optionChainStatus").textContent = "Could not load option quotes: " + error.message; }
   }
 
