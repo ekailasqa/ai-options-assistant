@@ -42,3 +42,6 @@ Paper trading remains enabled. Real order placement is disabled. This frontend d
 
 
 V9.7.1 hotfix: backend JSON diagnostics, Kite timestamp normalization and same-session OI baseline.
+
+
+V9.7.2 validation hotfix: first/outside-session snapshots are not marked changed; exchange timestamp is shown in IST; service-worker cache refreshed.

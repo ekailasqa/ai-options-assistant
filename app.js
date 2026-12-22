@@ -563,11 +563,13 @@
         if (ceDelta != null) { ceOiDeltaTotal += ceDelta; ceDeltaCount++; }
         if (peDelta != null) { peOiDeltaTotal += peDelta; peDeltaCount++; }
         const ceVolNow = ceVol, peVolNow = peVol;
-        if (ceOi !== cePrev || peOi !== pePrev ||
+        if (hasSessionBaseline && sessionWindow && (
+            ceOi !== cePrev || peOi !== pePrev ||
             (ceLtp != null && n(prev.CEltp) != null && ceLtp !== n(prev.CEltp)) ||
             (peLtp != null && n(prev.PEltp) != null && peLtp !== n(prev.PEltp)) ||
             (ceVolNow != null && n(prev.CEvol) != null && ceVolNow !== n(prev.CEvol)) ||
-            (peVolNow != null && n(prev.PEvol) != null && peVolNow !== n(prev.PEvol))) changed = true;
+            (peVolNow != null && n(prev.PEvol) != null && peVolNow !== n(prev.PEvol))
+          )) changed = true;
         next[key] = {CE:ceOi,PE:peOi,CEltp:ceLtp,PEltp:peLtp,CEvol:ceVolNow,PEvol:peVolNow};
         return `<tr><td>${ceLtp == null ? "—" : fmtMoney(ceLtp)}</td><td>${fmtInt(ceVol)}</td><td>${fmtInt(ceOi)}</td><td>${fmtDelta(ceDelta)}</td><th>${r.strike}</th><td>${fmtDelta(peDelta)}</td><td>${fmtInt(peOi)}</td><td>${fmtInt(peVol)}</td><td>${peLtp == null ? "—" : fmtMoney(peLtp)}</td></tr>`;
       }).join("") || `<tr><td colspan="9">No option quotes returned.</td></tr>`;
@@ -595,7 +597,10 @@
       latestOptionSnapshot = { received: true, fresh, changed, fetchedAt: data.fetchedAt, sessionWindow, exchangeStatus, exchangeAgeMs };
       updateMarket();
       const ageText = Number.isFinite(ageMs) && ageMs >= 0 ? Math.floor(ageMs / 1000) + " sec old" : "timestamp unavailable";
-      const exchangeAgeText = exchangeTimestampValid ? Math.max(0, Math.floor(exchangeAgeMs / 1000)) + " sec old" : "not supplied by Kite";
+      const exchangeAgeText = exchangeTimestampValid
+        ? new Date(exchangeTime).toLocaleString("en-IN", { timeZone: TIMEZONE, dateStyle: "medium", timeStyle: "medium" }) +
+          " IST · " + Math.max(0, Math.floor(exchangeAgeMs / 1000)) + " sec age"
+        : "not supplied / invalid from Kite";
       const activityRead = !sessionWindow ? "Signal gate: BLOCKED — outside NSE session window" :
         (!hasSessionBaseline ? "Signal gate: BLOCKED — first in-session snapshot; waiting for a second snapshot" :
         (exchangeStatus !== "LIVE" ? `Signal gate: BLOCKED — exchange data ${exchangeStatus.toLowerCase()}` :
@@ -606,7 +611,13 @@
         `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Total CE volume: ${fmtInt(totalCeVol)} · Total PE volume: ${fmtInt(totalPeVol)}<br>Potential resistance OI concentration: ${ceWall} · Potential support OI concentration: ${peWall}<br>Largest CE OI strike read: ${ceClass}<br>Largest PE OI strike read: ${peClass}<br>${oiRead}<br>${dailyOi}<br>API response: ${fresh ? "recent" : "stale / invalid"} · ${ageText}<br>Exchange quote timestamp: ${exchangeAgeText} · Status: ${exchangeStatus}<br>Snapshot activity: ${changed ? "Changed" : "Unchanged / baseline only"}<br>OI comparison: ${!sessionWindow ? "Overnight comparison suppressed" : (!hasSessionBaseline ? "First snapshot today — baseline initialized" : "Same-session baseline")}<br><strong>${activityRead}</strong><br><small>OI concentrations are not guaranteed support/resistance. Build-up labels compare OI and premium across refreshes only; they are not exchange-reported daily classifications.</small>`;
       next.pcr = pcr;
       if (sessionWindow) localStorage.setItem(baselineKey, JSON.stringify(next));
-      $("optionChainStatus").textContent = "Kite quote snapshot received at " + new Date(data.fetchedAt).toLocaleTimeString("en-IN") + (fresh ? ". API response " + ageText + "." : ". Warning: API response may be stale.") + " Exchange data: " + exchangeStatus + "." + (changed ? " Market fields changed." : " No material market-field change detected.") + " ΔOI is consecutive-refresh change only.";
+      $("optionChainStatus").textContent = "Kite quote snapshot received at " + new Date(data.fetchedAt).toLocaleTimeString("en-IN") +
+        (fresh ? ". API response " + ageText + "." : ". Warning: API response may be stale.") +
+        " Exchange data: " + exchangeStatus + "." +
+        (!sessionWindow ? " Outside session: reference snapshot only; no intraday activity classification." :
+          (!hasSessionBaseline ? " First in-session snapshot: baseline initialized." :
+            (changed ? " Market fields changed since the previous in-session snapshot." : " No material market-field change detected."))) +
+        " ΔOI is same-session consecutive-refresh change only.";
     } catch (error) { $("optionChainStatus").textContent = "Could not load option quotes: " + error.message; }
   }
 

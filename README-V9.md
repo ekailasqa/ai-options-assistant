@@ -70,3 +70,12 @@ This software is provided for educational/testing purposes and does not provide 
 - Starts a new OI snapshot baseline per NSE trading date and option expiry; first in-session snapshot initializes baseline and is not treated as intraday change.
 - Suppresses overnight snapshot OI and PCR deltas.
 - Read-only Zerodha access retained; real orders remain disabled.
+
+
+## V9.7.2 validation hotfix
+- Based on the exact V9.7.1 ZIP uploaded by the user.
+- Prevents the first snapshot or any outside-session snapshot from being labelled "Market fields changed".
+- Explicitly displays the exchange timestamp as an IST date/time plus calculated age.
+- Clarifies that outside-session data is reference-only and not intraday activity.
+- Bumps the service-worker cache name so browsers fetch the updated frontend.
+- Keeps read-only Kite access and real order placement disabled.
