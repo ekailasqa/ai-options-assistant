@@ -269,7 +269,10 @@ function normalizeKiteTimestamp(value) {
     const raw = Number(value);
     date = new Date(raw < 1e12 ? raw * 1000 : raw);
   } else {
-    date = new Date(value);
+    const text = String(value).trim();
+    const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text);
+    // Kite timezone-less quote timestamps are India Standard Time.
+    date = new Date(hasTimezone ? text : text.replace(" ", "T") + "+05:30");
   }
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }

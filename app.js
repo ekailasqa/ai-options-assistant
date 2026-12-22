@@ -535,19 +535,34 @@
       const fresh = Number.isFinite(ageMs) && ageMs >= -60000 && ageMs <= 180000;
       const parseExchangeTimestamp = value => {
         if (value == null || value === "") return NaN;
-        if (typeof value === "number" || (typeof value === "string" && /^\\d+(\\.\\d+)?$/.test(String(value).trim()))) {
+        if (typeof value === "number" || (typeof value === "string" && /^\d+(\.\d+)?$/.test(String(value).trim()))) {
           const raw = Number(value);
           if (!Number.isFinite(raw) || raw <= 0) return NaN;
           return raw < 1e12 ? raw * 1000 : raw;
         }
-        const parsed = Date.parse(value);
+        const rawText = String(value).trim();
+        const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(rawText);
+        const parsed = Date.parse(hasTimezone ? rawText : rawText.replace(" ", "T") + "+05:30");
         return Number.isFinite(parsed) ? parsed : NaN;
       };
+      const nowMs = Date.now();
+      const quoteTimestampValues = (data.chain || []).map(q => q.exchangeTimestamp);
+      const validQuoteTimes = quoteTimestampValues.map(parseExchangeTimestamp)
+        .filter(t => Number.isFinite(t) && t <= nowMs + 60000);
+      const quoteTimestampCount = quoteTimestampValues.length;
+      const quoteTimestampCoverage = quoteTimestampCount ? validQuoteTimes.length / quoteTimestampCount : 0;
+      const staleQuoteCount = validQuoteTimes.filter(t => nowMs - t > 180000).length;
+      const newestQuoteTime = validQuoteTimes.length ? Math.max(...validQuoteTimes) : NaN;
+      const oldestQuoteTime = validQuoteTimes.length ? Math.min(...validQuoteTimes) : NaN;
       const exchangeTime = parseExchangeTimestamp(data.exchangeDataTimestamp);
-      const exchangeAgeMs = Date.now() - exchangeTime;
+      const exchangeAgeMs = nowMs - exchangeTime;
       const exchangeTimestampValid = Number.isFinite(exchangeAgeMs) && exchangeAgeMs >= -60000;
+      const aggregateTimestampFresh = exchangeTimestampValid && exchangeAgeMs <= 180000;
+      const quoteCoverageGood = quoteTimestampCoverage >= 0.8;
+      const quoteFreshnessGood = quoteCoverageGood && staleQuoteCount === 0 && validQuoteTimes.length > 0;
       const exchangeStatus = !sessionWindow ? "CLOSED" :
-        (!exchangeTimestampValid ? "UNKNOWN" : (exchangeAgeMs <= 180000 ? "LIVE" : "DELAYED"));
+        (!aggregateTimestampFresh || !quoteCoverageGood ? "UNKNOWN" :
+          (!quoteFreshnessGood ? "DELAYED" : "LIVE"));
       let changed = false;
       $("optionChainBody").innerHTML = rows.map(r => {
         const ceOi = n(r.CE?.oi), peOi = n(r.PE?.oi);
@@ -603,19 +618,25 @@
         ? new Date(exchangeTime).toLocaleString("en-IN", { timeZone: TIMEZONE, dateStyle: "medium", timeStyle: "medium" }) +
           " IST · " + Math.max(0, Math.floor(exchangeAgeMs / 1000)) + " sec age"
         : "not supplied / invalid from Kite";
+      const quoteQualityRead = `Quote timestamp coverage: ${validQuoteTimes.length}/${quoteTimestampCount} (${(quoteTimestampCoverage*100).toFixed(0)}%) · stale quotes (>180 sec): ${staleQuoteCount}`;
+      const quoteAgeRead = validQuoteTimes.length
+        ? `Oldest quote age: ${Math.max(0, Math.floor((nowMs-oldestQuoteTime)/1000))} sec · newest quote age: ${Math.max(0, Math.floor((nowMs-newestQuoteTime)/1000))} sec`
+        : "Per-contract exchange timestamps: unavailable";
       const activityRead = !sessionWindow ? "Signal gate: BLOCKED — outside NSE session window" :
         (!hasSessionBaseline ? "Signal gate: BLOCKED — first in-session snapshot; waiting for a second snapshot" :
+        (!quoteCoverageGood ? "Signal gate: BLOCKED — insufficient per-contract timestamp coverage" :
+        (!quoteFreshnessGood ? "Signal gate: BLOCKED — one or more option quotes are stale" :
         (exchangeStatus !== "LIVE" ? `Signal gate: BLOCKED — exchange data ${exchangeStatus.toLowerCase()}` :
         (!fresh ? "Signal gate: BLOCKED — API response timestamp is stale" :
         (!changed ? "Signal gate: BLOCKED — no material change from previous snapshot" :
-        "Signal gate: quote snapshot changed; other confirmations still required"))));
+        "Signal gate: quote snapshot changed; other confirmations still required"))))));
       if ($("optionChainMetrics")) $("optionChainMetrics").innerHTML =
-        `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Volume: DISABLED — raw Kite volume values require validation<br>Potential resistance OI concentration: ${ceWall} · Potential support OI concentration: ${peWall}<br>Largest CE OI strike read: ${ceClass}<br>Largest PE OI strike read: ${peClass}<br>${oiRead}<br>${dailyOi}<br>API response: ${fresh ? "recent" : "stale / invalid"} · ${ageText}<br>Exchange quote timestamp: ${exchangeAgeText} · Status: ${exchangeStatus}<br>Snapshot activity: ${changed ? "Changed" : "Unchanged / baseline only"}<br>OI comparison: ${!sessionWindow ? "Overnight comparison suppressed" : (!hasSessionBaseline ? "First snapshot today — baseline initialized" : "Same-session baseline")}<br><strong>${activityRead}</strong><br><small>OI concentrations are not guaranteed support/resistance. Build-up labels compare OI and premium across refreshes only; they are not exchange-reported daily classifications.</small>`;
+        `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Volume: DISABLED — raw Kite volume values require validation<br>Potential resistance OI concentration: ${ceWall} · Potential support OI concentration: ${peWall}<br>Largest CE OI strike read: ${ceClass}<br>Largest PE OI strike read: ${peClass}<br>${oiRead}<br>${dailyOi}<br>API response: ${fresh ? "recent" : "stale / invalid"} · ${ageText}<br>Aggregate exchange timestamp: ${exchangeAgeText}<br>${quoteQualityRead}<br>${quoteAgeRead}<br>Quote quality status: ${exchangeStatus}<br>Snapshot activity: ${changed ? "Changed" : "Unchanged / baseline only"}<br>OI comparison: ${!sessionWindow ? "Overnight comparison suppressed" : (!hasSessionBaseline ? "First snapshot today — baseline initialized" : "Same-session baseline")}<br><strong>${activityRead}</strong><br><small>OI concentrations are not guaranteed support/resistance. Build-up labels compare OI and premium across refreshes only; they are not exchange-reported daily classifications.</small>`;
       next.pcr = pcr;
       if (sessionWindow) localStorage.setItem(baselineKey, JSON.stringify(next));
       $("optionChainStatus").textContent = "Kite quote snapshot received at " + new Date(data.fetchedAt).toLocaleTimeString("en-IN") +
         (fresh ? ". API response " + ageText + "." : ". Warning: API response may be stale.") +
-        " Exchange data: " + exchangeStatus + "." +
+        " Exchange data: " + exchangeStatus + ". " + quoteQualityRead + ". " + quoteAgeRead + "." +
         (!sessionWindow ? " Outside session: reference snapshot only; no intraday activity classification." :
           (!hasSessionBaseline ? " First in-session snapshot: baseline initialized." :
             (changed ? " Market fields changed since the previous in-session snapshot." : " No material market-field change detected."))) +
