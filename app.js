@@ -2,8 +2,8 @@
 (() => {
   "use strict";
 
-  const DAILY_LIMIT = 200;
-  const MAX_TRADES = 2;
+  const DAILY_LIMIT = 500;
+  const MAX_TRADES = 3;
   const STORAGE_KEY = "paperTradeHistoryV8";
   const IMAGE_DB = "aiOptionsAssistantV6";
   const MAX_IMAGES = 12;
@@ -151,7 +151,7 @@
 
     $("recordBtn").textContent = locked
       ? "Daily limit reached"
-      : maxTrades ? "2-trade limit reached" : "Record";
+      : maxTrades ? "3-trade limit reached" : "Record";
 
     $("todayLabel").textContent = today();
 
@@ -708,37 +708,6 @@
   $("restoreFile")?.addEventListener("change", e => restoreTrades(e.target.files[0]));
 
 
-
-  function initCapitalPlanner() {
-    const calc = () => {
-      const entry = Number($("plannerEntry")?.value || 0);
-      const stop = Number($("plannerStop")?.value || 0);
-      const lot = Math.floor(Number($("plannerLot")?.value || 0));
-      const riskBudget = 100;
-      const out = $("plannerResult");
-      if (!out) return;
-      if (!(entry > 0) || !(stop > 0) || !(lot > 0) || stop >= entry) {
-        out.innerHTML = "<strong>Position: NO TRADE</strong><br>Enter valid premiums, a stop below entry and the current whole-number lot size.";
-        return;
-      }
-      const riskPerUnit = entry - stop;
-      const riskPerLot = riskPerUnit * lot;
-      const lots = Math.floor(riskBudget / riskPerLot);
-      const units = lots * lot;
-      const premiumOutlay = units * entry;
-      if (lots < 1) {
-        out.innerHTML = `<strong>Position: NO TRADE</strong><br>One lot risks ₹${riskPerLot.toFixed(2)}, above the ₹${riskBudget} risk budget. Do not reduce the stop distance just to force a trade.`;
-        return;
-      }
-      out.innerHTML = `<strong>Position: ${lots} lot(s) · ${units} units</strong><br>Entry premium: ₹${entry.toFixed(2)} · Stop premium: ₹${stop.toFixed(2)}<br>Risk per lot: ₹${riskPerLot.toFixed(2)} · Planned total risk: ₹${(riskPerLot*lots).toFixed(2)}<br>Approximate premium outlay: ₹${premiumOutlay.toLocaleString("en-IN",{maximumFractionDigits:2})}<br><small>Outlay excludes charges and slippage. This is a sizing estimate, not an order instruction.</small>`;
-    };
-    $("plannerCalc")?.addEventListener("click", calc);
-    $("plannerReset")?.addEventListener("click", () => {
-      ["plannerEntry","plannerStop","plannerLot"].forEach(id => { if ($(id)) $(id).value = ""; });
-      if ($("plannerResult")) $("plannerResult").innerHTML = "<strong>Position: NOT CALCULATED</strong><br>Enter entry premium, stop-loss premium and the current contract lot size.";
-    });
-  }
-
   // V9: transparent, deterministic confluence scoring. External-source readings are user-entered.
   function analyseV9() {
     const ids = ["v9Oi", "v9Trend", "v9Rsi", "v9Gift", "v9Chain"];
@@ -746,7 +715,7 @@
     const score = vals.reduce((a,b)=>a+b,0);
     const premium = Number($("v9Premium")?.value || 0);
     const stop = Number($("v9Stop")?.value || 0);
-    const risk = Math.min(100, Math.max(0, Number($("v9Risk")?.value || 0)));
+    const risk = Math.min(150, Math.max(0, Number($("v9Risk")?.value || 0)));
     let decision = "NO TRADE", reason = "Signals are mixed or insufficient; wait for clearer confirmation.";
     if (score >= 3 && vals[4] === 1) { decision = "CE BIAS"; reason = "Bullish confluence with directional option-chain confirmation."; }
     else if (score <= -3 && vals[4] === -1) { decision = "PE BIAS"; reason = "Bearish confluence with directional option-chain confirmation."; }
@@ -777,7 +746,6 @@
 
   render();
   initV9();
-  initCapitalPlanner();
   updateMarket();
   renderImages();
   initKite();
