@@ -441,6 +441,21 @@
     localStorage.setItem(KITE_SETTINGS_KEY, JSON.stringify(settings));
     return settings;
   }
+
+  async function readBackendJson(response, endpointLabel) {
+    const contentType = (response.headers.get("content-type") || "").toLowerCase();
+    const raw = await response.text();
+    if (!contentType.includes("application/json")) {
+      const preview = raw.replace(/\s+/g, " ").slice(0, 120);
+      throw new Error(endpointLabel + " returned non-JSON content (HTTP " + response.status + "). Check Worker route/deployment. Response starts: " + preview);
+    }
+    let data;
+    try { data = JSON.parse(raw); }
+    catch { throw new Error(endpointLabel + " returned invalid JSON (HTTP " + response.status + ")."); }
+    if (!response.ok) throw new Error(data.error || (endpointLabel + " returned HTTP " + response.status));
+    return data;
+  }
+
   async function checkKiteConnection() {
     const settings = saveKiteSettings();
     if (!settings) return;
@@ -452,14 +467,7 @@
       const response = await fetch(settings.backend + "/api/zerodha/summary", {
         method: "GET", credentials: "omit", headers
       });
-      const contentType = response.headers.get("content-type") || "";
-      const raw = await response.text();
-      if (!contentType.toLowerCase().includes("application/json")) {
-        throw new Error("Backend returned non-JSON content (HTTP " + response.status + "). Check the Cloudflare Worker deployment and /api/zerodha/summary route.");
-      }
-      let data;
-      try { data = JSON.parse(raw); } catch { throw new Error("Backend returned invalid JSON (HTTP " + response.status + ")."); }
-      if (!response.ok) throw new Error(data.error || ("Backend returned HTTP " + response.status));
+      const data = await readBackendJson(response, "/api/zerodha/summary");
       if (!data.connected) {
         $("zerodhaStatus").textContent = "Not connected";
         setKiteMessage("Backend is reachable, but no authenticated Kite session was found. Select Connect read-only.");
@@ -496,9 +504,12 @@
     if (!sessionId) { $("optionChainStatus").textContent = "Connect Zerodha first to retrieve option quotes."; return; }
     $("optionChainStatus").textContent = "Fetching NIFTY option quotes from Kite…";
     try {
-      const response = await fetch(settings.backend + "/api/zerodha/market", { headers: {"Accept":"application/json", "Authorization":"Bearer " + sessionId}, cache:"no-store" });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Market quote request failed");
+      const response = await fetch(settings.backend + "/api/zerodha/market", {
+        method: "GET", credentials: "omit",
+        headers: {"Accept":"application/json", "Authorization":"Bearer " + sessionId},
+        cache:"no-store"
+      });
+      const data = await readBackendJson(response, "/api/zerodha/market");
       $("niftySpot").textContent = "₹" + fmtMoney(data.spot);
       $("niftyMarketTime").textContent = "Snapshot: " + new Date(data.fetchedAt).toLocaleTimeString("en-IN");
       $("optionExpiry").textContent = "Expiry " + data.expiry + " · ATM " + data.atmStrike;
@@ -507,11 +518,8 @@
       (data.chain || []).forEach(q => { const row = map.get(q.strike) || {strike:q.strike}; row[q.type] = q; map.set(q.strike,row); });
       const rows = [...map.values()].sort((a,b) => Number(a.strike)-Number(b.strike));
       const sessionWindow = isNseSessionWindow();
-      const sessionDate = today();
-      const baselineKey = "aiOptionsOiBaselineV97:" + sessionDate + ":" + String(data.expiry || "");
+      const baselineKey = "aiOptionsOiBaselineV97:" + today() + ":" + String(data.expiry || "");
       let previous = {};
-      // Only read a baseline created during this same NSE trading date and session.
-      // Never compare today's first snapshot with yesterday's closing snapshot.
       if (sessionWindow) {
         try { previous = JSON.parse(localStorage.getItem(baselineKey) || "{}"); } catch (_) { previous = {}; }
       }
@@ -527,9 +535,8 @@
       const fresh = Number.isFinite(ageMs) && ageMs >= -60000 && ageMs <= 180000;
       const parseExchangeTimestamp = value => {
         if (value == null || value === "") return NaN;
-        if (typeof value === "number" || (typeof value === "string" && /^\\d+(\\.\\d+)?$/.test(value.trim()))) {
+        if (typeof value === "number" || (typeof value === "string" && /^\d+(\.\d+)?$/.test(value.trim()))) {
           const raw = Number(value);
-          // Kite epoch timestamps may be seconds or milliseconds.
           return raw < 1e12 ? raw * 1000 : raw;
         }
         return new Date(value).getTime();
@@ -547,8 +554,8 @@
         const key = String(r.strike);
         const prev = previous[key] || {};
         const cePrev = n(prev.CE), pePrev = n(prev.PE);
-        const ceDelta = !sessionWindow || ceOi == null || cePrev == null ? null : ceOi-cePrev;
-        const peDelta = !sessionWindow || peOi == null || pePrev == null ? null : peOi-pePrev;
+        const ceDelta = !hasSessionBaseline || ceOi == null || cePrev == null ? null : ceOi-cePrev;
+        const peDelta = !hasSessionBaseline || peOi == null || pePrev == null ? null : peOi-pePrev;
         if (ceOi != null) totalCeOi += ceOi;
         if (peOi != null) totalPeOi += peOi;
         if (ceVol != null) totalCeVol += ceVol;
@@ -566,7 +573,7 @@
       }).join("") || `<tr><td colspan="9">No option quotes returned.</td></tr>`;
       const pcr = totalCeOi > 0 ? totalPeOi/totalCeOi : null;
       const prevPCR = Number(previous.pcr);
-      const pcrDelta = sessionWindow && Number.isFinite(prevPCR) && pcr != null ? pcr-prevPCR : null;
+      const pcrDelta = hasSessionBaseline && Number.isFinite(prevPCR) && pcr != null ? pcr-prevPCR : null;
       const maxCe = rows.reduce((a,b) => n(b.CE?.oi) > n(a?.CE?.oi) ? b : a, null);
       const maxPe = rows.reduce((a,b) => n(b.PE?.oi) > n(a?.PE?.oi) ? b : a, null);
       const ceWall = maxCe ? maxCe.strike : "—", peWall = maxPe ? maxPe.strike : "—";
@@ -590,19 +597,16 @@
       const ageText = Number.isFinite(ageMs) && ageMs >= 0 ? Math.floor(ageMs / 1000) + " sec old" : "timestamp unavailable";
       const exchangeAgeText = exchangeTimestampValid ? Math.max(0, Math.floor(exchangeAgeMs / 1000)) + " sec old" : "not supplied by Kite";
       const activityRead = !sessionWindow ? "Signal gate: BLOCKED — outside NSE session window" :
-        (!hasSessionBaseline ? "Signal gate: BLOCKED — first snapshot today; waiting for a second in-session snapshot" :
+        (!hasSessionBaseline ? "Signal gate: BLOCKED — first in-session snapshot; waiting for a second snapshot" :
         (exchangeStatus !== "LIVE" ? `Signal gate: BLOCKED — exchange data ${exchangeStatus.toLowerCase()}` :
         (!fresh ? "Signal gate: BLOCKED — API response timestamp is stale" :
         (!changed ? "Signal gate: BLOCKED — no material change from previous snapshot" :
         "Signal gate: quote snapshot changed; other confirmations still required"))));
       if ($("optionChainMetrics")) $("optionChainMetrics").innerHTML =
-        `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Total CE volume: ${fmtInt(totalCeVol)} · Total PE volume: ${fmtInt(totalPeVol)}<br>Potential resistance OI concentration: ${ceWall} · Potential support OI concentration: ${peWall}<br>Largest CE OI strike read: ${ceClass}<br>Largest PE OI strike read: ${peClass}<br>${oiRead}<br>${dailyOi}<br>API response: ${fresh ? "recent" : "stale / invalid"} · ${ageText}<br>Exchange quote timestamp: ${exchangeAgeText} · Status: ${exchangeStatus}<br>Snapshot activity: ${changed ? "Changed" : "Unchanged / baseline only"}<br>OI comparison: ${sessionWindow ? (Object.keys(previous).length ? "Same-session baseline" : "First snapshot today — baseline initialized; no intraday ΔOI yet") : "Outside session — overnight comparison suppressed"}<br><strong>${activityRead}</strong><br><small>OI concentrations are not guaranteed support/resistance. Build-up labels compare OI and premium across refreshes only; they are not exchange-reported daily classifications.</small>`;
+        `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Total CE volume: ${fmtInt(totalCeVol)} · Total PE volume: ${fmtInt(totalPeVol)}<br>Potential resistance OI concentration: ${ceWall} · Potential support OI concentration: ${peWall}<br>Largest CE OI strike read: ${ceClass}<br>Largest PE OI strike read: ${peClass}<br>${oiRead}<br>${dailyOi}<br>API response: ${fresh ? "recent" : "stale / invalid"} · ${ageText}<br>Exchange quote timestamp: ${exchangeAgeText} · Status: ${exchangeStatus}<br>Snapshot activity: ${changed ? "Changed" : "Unchanged / baseline only"}<br>OI comparison: ${!sessionWindow ? "Overnight comparison suppressed" : (!hasSessionBaseline ? "First snapshot today — baseline initialized" : "Same-session baseline")}<br><strong>${activityRead}</strong><br><small>OI concentrations are not guaranteed support/resistance. Build-up labels compare OI and premium across refreshes only; they are not exchange-reported daily classifications.</small>`;
       next.pcr = pcr;
       if (sessionWindow) localStorage.setItem(baselineKey, JSON.stringify(next));
-      const exchangeTimeLabel = exchangeTimestampValid
-        ? new Date(exchangeTime).toLocaleString("en-IN", { timeZone: TIMEZONE, hour12: true }) + " IST"
-        : "unavailable / invalid";
-      $("optionChainStatus").textContent = "Kite quote snapshot received at " + new Date(data.fetchedAt).toLocaleTimeString("en-IN") + (fresh ? ". API response " + ageText + "." : ". Warning: API response may be stale.") + " Exchange data: " + exchangeStatus + ". Exchange timestamp: " + exchangeTimeLabel + "." + (sessionWindow ? (changed ? " Market fields changed." : " No material market-field change detected.") : " Session baseline not active; overnight ΔOI suppressed.") + " ΔOI is same-session consecutive-refresh change only.";
+      $("optionChainStatus").textContent = "Kite quote snapshot received at " + new Date(data.fetchedAt).toLocaleTimeString("en-IN") + (fresh ? ". API response " + ageText + "." : ". Warning: API response may be stale.") + " Exchange data: " + exchangeStatus + "." + (changed ? " Market fields changed." : " No material market-field change detected.") + " ΔOI is consecutive-refresh change only.";
     } catch (error) { $("optionChainStatus").textContent = "Could not load option quotes: " + error.message; }
   }
 

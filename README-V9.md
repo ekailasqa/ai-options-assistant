@@ -63,11 +63,10 @@ This software is provided for educational/testing purposes and does not provide 
 - Still uses on-demand Kite quote snapshots, not WebSocket streaming.
 
 
-## V9.7 — Exchange timestamp and session baseline guard
-- Normalizes numeric Kite exchange timestamps as epoch seconds or milliseconds, and accepts ISO date strings.
-- Displays the exchange timestamp as an IST date/time rather than treating epoch seconds as an age.
-- Uses a new baseline key scoped to NSE trading date and option expiry.
-- Suppresses OI/PCR snapshot deltas outside the NSE session.
-- The first in-session snapshot initializes the baseline; it does not label overnight changes as intraday OI activity.
-- Same-session comparisons begin only on subsequent refreshes.
-- Keeps all broker functionality read-only; real order placement remains disabled.
+## V9.7.1 hotfix — based on the user's last working V9.6 source
+- Fixes the market-chain frontend's blind `response.json()` call. HTML/Cloudflare error pages are now identified with endpoint and HTTP status rather than a raw `Unexpected token '<'` exception.
+- Keeps `/api/zerodha/summary` response handling consistent with the market endpoint.
+- Normalizes Kite exchange timestamps whether supplied as epoch seconds, epoch milliseconds, or date strings.
+- Starts a new OI snapshot baseline per NSE trading date and option expiry; first in-session snapshot initializes baseline and is not treated as intraday change.
+- Suppresses overnight snapshot OI and PCR deltas.
+- Read-only Zerodha access retained; real orders remain disabled.

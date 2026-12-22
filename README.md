@@ -41,4 +41,4 @@ The Worker should use the configured `KITE_SESSIONS` KV binding for server-side 
 Paper trading remains enabled. Real order placement is disabled. This frontend does not store your API secret or access token. Keep all credentials private.
 
 
-V9.7 adds exchange timestamp normalization and same-session OI baseline protection. No live order placement is included.
+V9.7.1 hotfix: backend JSON diagnostics, Kite timestamp normalization and same-session OI baseline.

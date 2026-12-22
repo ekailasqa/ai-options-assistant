@@ -261,6 +261,19 @@ async function kiteGet(path, env, accessToken) {
   return result;
 }
 
+
+function normalizeKiteTimestamp(value) {
+  if (value == null || value === "") return null;
+  let date;
+  if (typeof value === "number" || (typeof value === "string" && /^\d+(\.\d+)?$/.test(value.trim()))) {
+    const raw = Number(value);
+    date = new Date(raw < 1e12 ? raw * 1000 : raw);
+  } else {
+    date = new Date(value);
+  }
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
 async function getNiftyOptionSnapshot(env, accessToken) {
   // Instrument master is cached in KV for one day; tokens/symbols are refreshed daily.
   const cacheKey = "instrument-master:NFO:v2";
@@ -319,19 +332,6 @@ async function getNiftyOptionSnapshot(env, accessToken) {
     : null;
   return { underlying: "NIFTY 50", spot, expiry, atmStrike: atm,
     fetchedAt: new Date().toISOString(), exchangeDataTimestamp, chain };
-}
-
-
-function normalizeKiteTimestamp(value) {
-  if (value == null || value === "") return null;
-  if (typeof value === "number" || (typeof value === "string" && /^\\d+(\\.\\d+)?$/.test(value.trim()))) {
-    const raw = Number(value);
-    const milliseconds = raw < 1e12 ? raw * 1000 : raw;
-    const parsed = new Date(milliseconds);
-    return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null;
-  }
-  const parsed = new Date(value);
-  return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null;
 }
 
 function requireConfig(env) {
