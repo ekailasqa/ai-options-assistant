@@ -16,7 +16,7 @@
 
 const APP_CONFIG = Object.freeze({
   application: "AI Options Assistant",
-  version: "10.4.3",
+  version: "10.5.0",
   broker: "Zerodha",
   markets: ["NIFTY 50", "NIFTY BANK"],
   liveMarketData: "quote_snapshots",
@@ -463,9 +463,12 @@ function calculateIndicators(candles) {
   const lastTime = last ? new Date(last.timestamp).getTime() + 5 * 60 * 1000 : NaN;
   const rawAgeSeconds = Number.isFinite(lastTime) ? Math.floor((Date.now() - lastTime) / 1000) : null;
   const ageSeconds = rawAgeSeconds != null && rawAgeSeconds >= -60 ? Math.max(0, rawAgeSeconds) : null;
+  const previousEma20 = closes.length > 20 ? calcEma(closes.slice(0, -1), 20) : null;
+  const recentCandles = candles.slice(-12).map(c => ({ timestamp: c.timestamp, open: c.open, high: c.high, low: c.low, close: c.close }));
   return { interval: "5minute", candleCount: candles.length, lastCandleAt: last?.timestamp || null,
-    candleAgeSeconds: ageSeconds, ema20, rsi14, vwap, vwapStatus: vwap == null ? "UNAVAILABLE_VALID_VOLUME_REQUIRED" : "AVAILABLE",
-    close: last?.close ?? null, valid: candles.length >= 30 && Number.isFinite(ema20) && Number.isFinite(rsi14) && ageSeconds != null && ageSeconds <= 900 };
+    candleAgeSeconds: ageSeconds, ema20, previousEma20, rsi14, vwap, vwapStatus: vwap == null ? "UNAVAILABLE_VALID_VOLUME_REQUIRED" : "AVAILABLE",
+    close: last?.close ?? null, recentCandles,
+    valid: candles.length >= 30 && Number.isFinite(ema20) && Number.isFinite(rsi14) && ageSeconds != null && ageSeconds <= 900 };
 }
 
 async function getIndexIndicators(env, accessToken, symbol) {

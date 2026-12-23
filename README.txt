@@ -49,3 +49,13 @@ Never place KITE_API_SECRET, Kite access tokens, request tokens or session IDs i
 
 VALIDATION LIMITATION
 The Kite timestamp parser now correctly recognizes timezone offsets such as +0530 and timezone-less IST timestamps. Rejection diagnostics distinguish timestamp, OHLCV and row-shape failures. JavaScript syntax and package contents were checked locally. A live end-to-end Kite test cannot be performed from this build environment because it cannot use your private Zerodha session or deploy to your Cloudflare account. Confirm the live response after deploying and reconnecting; do not treat the package as live-verified until that succeeds.
+
+
+V10.5.0 FINAL FIVE-POINT ENTRY SCREEN
+- Main decision screen shows PRICE, EMA 20, RSI 14, completed 5-minute CANDLE and ATM OPTION PREMIUM for NIFTY and BANK NIFTY.
+- CE BIAS requires: spot above rising EMA20, RSI 55-70, latest completed 5-minute candle closing above the prior 10-candle high, and ATM CE premium up at least 0.3% versus the prior refresh.
+- PE BIAS requires the inverse: spot below falling EMA20, RSI 30-45, latest completed 5-minute candle closing below the prior 10-candle low, and ATM PE premium up at least 0.3% versus the prior refresh.
+- The first quote refresh establishes a premium baseline; refresh again for premium comparison. Missing/stale/conflicting inputs return NO TRADE.
+- VWAP is displayed as supplemental information only when valid positive candle volume is available; it is not required for the five-point decision.
+- Paper-trading UI is hidden. Kite remains read-only; no order placement is implemented.
+- The decision is deterministic screening, not a predictive AI model or guaranteed trading signal.

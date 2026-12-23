@@ -929,7 +929,7 @@
   }
 
 
-  // V10.4.2: automatic NIFTY + BANK NIFTY 5-minute indicator dashboard with candle diagnostics.
+  // V10.5.0: five-point NIFTY + BANK NIFTY entry decision dashboard.
   // The Worker retrieves Kite historical candles; all decisions remain paper-only.
   let autoRefreshBusy = false;
   let autoLastPayload = null;
@@ -950,11 +950,11 @@
         #v104Panel .a104-status{font-weight:700;margin:8px 0} #v104Panel button{padding:10px 14px;border:0;border-radius:9px;background:#2563eb;color:white;font-weight:650;cursor:pointer}
       </style>
       <h2>AI Options Assistant · Automatic Market Analysis</h2>
-      <p class="muted">NIFTY and BANK NIFTY · Kite read-only · 5-minute candles · automatic EMA 20 / RSI 14 / VWAP analysis.</p>
+      <p class="muted">Five checks before entry: PRICE · EMA 20 · RSI 14 · completed 5-minute CANDLE · ATM OPTION PREMIUM. Each index receives its own CE BIAS / PE BIAS / NO TRADE decision.</p>
       <div class="button-row"><button id="a104Refresh">Refresh both markets</button><span id="a104Updated" class="muted">Waiting for Kite session…</span></div>
       <div id="a104Status" class="a104-status" aria-live="polite">Connect Zerodha read-only to begin automatic analysis.</div>
       <div id="a104Markets" class="a104-grid"><div class="a104-card">NIFTY: waiting for market data.</div><div class="a104-card">BANK NIFTY: waiting for market data.</div></div>
-      <p class="muted">Transparent rule-based analysis, not predictive AI. VWAP is withheld when candle volume is missing, zero or invalid. Stale or incomplete candles and quotes always produce NO TRADE. This dashboard does not place orders.</p>`;
+      <p class="muted">Transparent rule-based screening, not predictive AI. Premium confirmation compares the current ATM CE/PE quote with the prior refresh. Candle confirmation requires a completed 5-minute close beyond the previous 10-candle high/low. Missing, stale or conflicting inputs produce NO TRADE. VWAP is shown only when valid volume exists. No orders are placed.</p>`;
     host.parentElement.insertBefore(panel, host);
     $("a104Refresh").addEventListener("click", refreshAutomaticMarkets);
   }
@@ -967,7 +967,33 @@
     const t = Date.parse(timestamp || "");
     return Number.isFinite(t) ? Math.floor((Date.now()-t)/1000) : Infinity;
   }
-  function a104AnalyseMarket(market) {
+  function a104FindAtmPremium(market, type) {
+    const strike = Number(market.atmStrike);
+    const item = (Array.isArray(market.chain) ? market.chain : []).find(x => x.type === type && Number(x.strike) === strike);
+    return item && Number.isFinite(Number(item.ltp)) && Number(item.ltp) > 0 ? Number(item.ltp) : null;
+  }
+  function a104PremiumChange(market, previousMarket, type) {
+    const current = a104FindAtmPremium(market, type);
+    const previous = previousMarket ? a104FindAtmPremium(previousMarket, type) : null;
+    if (!(current > 0) || !(previous > 0)) return { current, previous, pct: null, confirmed: false };
+    const pct = (current - previous) / previous * 100;
+    return { current, previous, pct, confirmed: pct >= 0.3 };
+  }
+  function a104CandleBreak(market) {
+    const rows = Array.isArray(market.indicators?.recentCandles) ? market.indicators.recentCandles : [];
+    if (rows.length < 11) return { side: "NONE", text: "Need 11 completed candles" };
+    const last = rows[rows.length - 1];
+    const prior = rows.slice(-11, -1);
+    const priorHigh = Math.max(...prior.map(x => Number(x.high)));
+    const priorLow = Math.min(...prior.map(x => Number(x.low)));
+    if (Number(last.close) > priorHigh) return { side: "BULL", text: "5m close broke above prior 10-candle high" };
+    if (Number(last.close) < priorLow) return { side: "BEAR", text: "5m close broke below prior 10-candle low" };
+    const previous = rows[rows.length - 2];
+    if (Number(last.close) > Number(previous.close)) return { side: "UP", text: "Last completed candle closed higher; no breakout" };
+    if (Number(last.close) < Number(previous.close)) return { side: "DOWN", text: "Last completed candle closed lower; no breakdown" };
+    return { side: "FLAT", text: "Last completed candle is flat" };
+  }
+  function a104AnalyseMarket(market, previousMarket) {
     const chain = Array.isArray(market.chain) ? market.chain : [];
     const ceOi = chain.filter(x=>x.type==="CE").reduce((s,x)=>s+(Number(x.oi)||0),0);
     const peOi = chain.filter(x=>x.type==="PE").reduce((s,x)=>s+(Number(x.oi)||0),0);
@@ -979,50 +1005,68 @@
     const ind = market.indicators || {};
     const candleAge = Number(ind.candleAgeSeconds);
     const session = isNseSessionWindow();
-    const valid = session && spotAge >= 0 && spotAge <= 180 && coverage >= .8 && stale === 0 &&
-      ind.valid === true && Number.isFinite(candleAge) && candleAge <= 900 &&
-      Number.isFinite(Number(ind.ema20)) && Number.isFinite(Number(ind.rsi14)) &&
-      Number.isFinite(Number(ind.vwap)) && Number(ind.vwap) > 0 && Number.isFinite(Number(market.spot)) && pcr != null;
-    const spot = Number(market.spot), ema = Number(ind.ema20), rsi = Number(ind.rsi14), vwap = Number(ind.vwap);
-    let decision = "NO TRADE", reason = "Indicators or option-chain confirmation are mixed.";
+    const spot = Number(market.spot), ema = Number(ind.ema20), previousEma = Number(ind.previousEma20), rsi = Number(ind.rsi14);
+    const candle = a104CandleBreak(market);
+    const cePremium = a104PremiumChange(market, previousMarket, "CE");
+    const pePremium = a104PremiumChange(market, previousMarket, "PE");
+    const baseValid = session && spotAge >= 0 && spotAge <= 180 && coverage >= .8 && stale === 0 &&
+      ind.valid === true && Number.isFinite(candleAge) && candleAge <= 600 &&
+      Number.isFinite(ema) && Number.isFinite(previousEma) && Number.isFinite(rsi) &&
+      Number.isFinite(spot) && pcr != null && candle.side !== "NONE";
+    const emaRising = ema > previousEma;
+    const emaFalling = ema < previousEma;
+    const priceBull = spot > ema && emaRising;
+    const priceBear = spot < ema && emaFalling;
+    const rsiBull = rsi >= 55 && rsi <= 70;
+    const rsiBear = rsi >= 30 && rsi <= 45;
+    const ceConfirmed = baseValid && priceBull && rsiBull && candle.side === "BULL" && cePremium.confirmed;
+    const peConfirmed = baseValid && priceBear && rsiBear && candle.side === "BEAR" && pePremium.confirmed;
+    let decision = "NO TRADE", reason = "Wait for all five checks to align on a completed 5-minute candle.";
     if (!session) reason = "NSE regular session is closed.";
     else if (spotAge > 180 || !Number.isFinite(spotAge)) reason = "Underlying quote is stale or missing.";
     else if (coverage < .8 || stale > 0) reason = "Option-chain exchange timestamps are incomplete or stale.";
     else if (ind.error) reason = "Historical candle request failed: " + String(ind.error).slice(0, 180);
-    else if (!ind.valid || candleAge > 900 || !Number.isFinite(candleAge)) reason = "5-minute candle history is insufficient or stale.";
-    else if (!Number.isFinite(vwap) || vwap <= 0) reason = "VWAP unavailable: valid positive intraday candle volume is required.";
-    else if (spot > ema && spot > vwap && rsi >= 55 && rsi <= 70 && pcr >= 1.05) { decision = "CE BIAS"; reason = "Price above EMA20 and VWAP, RSI in bullish momentum band, and displayed-chain PCR confirms."; }
-    else if (spot < ema && spot < vwap && rsi >= 30 && rsi <= 45 && pcr <= .95) { decision = "PE BIAS"; reason = "Price below EMA20 and VWAP, RSI in bearish momentum band, and displayed-chain PCR confirms."; }
-    else if (rsi > 70 || rsi < 30) reason = "RSI is outside the configured momentum band; avoid chasing an extreme.";
-    return {decision,reason,pcr,coverage,stale,spotAge,valid,ind};
+    else if (!ind.valid || candleAge > 600 || !Number.isFinite(candleAge)) reason = "Completed 5-minute candle is stale or indicator history is insufficient.";
+    else if (ceConfirmed) { decision = "CE BIAS"; reason = "Price above rising EMA20, RSI bullish, completed candle broke above the prior 10-candle high, and ATM CE premium rose at least 0.3% since the previous refresh."; }
+    else if (peConfirmed) { decision = "PE BIAS"; reason = "Price below falling EMA20, RSI bearish, completed candle broke below the prior 10-candle low, and ATM PE premium rose at least 0.3% since the previous refresh."; }
+    else if (!cePremium.confirmed && !pePremium.confirmed) reason = "Option-premium confirmation is not available yet. Refresh again after a new quote snapshot.";
+    else if (candle.side !== "BULL" && candle.side !== "BEAR") reason = "No confirmed 10-candle breakout or breakdown.";
+    else if ((priceBull && !rsiBull) || (priceBear && !rsiBear)) reason = "RSI momentum does not confirm the price trend.";
+    else reason = "Price and EMA direction, RSI, candle structure and option premium are not aligned.";
+    return {decision,reason,pcr,coverage,stale,spotAge,valid:baseValid,ind,candle,cePremium,pePremium,
+      checks:{priceBull,priceBear,emaRising,emaFalling,rsiBull,rsiBear,ceConfirmed,peConfirmed}};
   }
-  function renderAutomaticMarkets(payload) {
+  function renderAutomaticMarkets(payload, previousPayload) {
     const markets = Array.isArray(payload.markets) ? payload.markets : [];
+    const previousMarkets = Array.isArray(previousPayload?.markets) ? previousPayload.markets : [];
     const cards = markets.map(m => {
-      const a = a104AnalyseMarket(m), i = a.ind;
+      const prior = previousMarkets.find(x => x.symbol === m.symbol) || null;
+      const a = a104AnalyseMarket(m, prior), i = a.ind;
       const title = m.symbol === "BANKNIFTY" ? "BANK NIFTY" : "NIFTY";
-      return `<article class="a104-card"><h3>${title}</h3><div class="a104-status">${a.decision}</div><div class="a104-kpis">
-        <div class="a104-kpi"><small>Spot</small><strong>₹${a104Format(m.spot)}</strong></div>
-        <div class="a104-kpi"><small>Expiry / ATM</small><strong>${escapeHtml(m.expiry||"—")} / ${escapeHtml(String(m.atmStrike??"—"))}</strong></div>
-        <div class="a104-kpi"><small>EMA 20 · 5m</small><strong>${a104Format(i.ema20)}</strong></div>
-        <div class="a104-kpi"><small>RSI 14 · 5m</small><strong>${a104Format(i.rsi14)}</strong></div>
-        <div class="a104-kpi"><small>VWAP · intraday</small><strong>${a104Format(i.vwap)}</strong></div>
-        <div class="a104-kpi"><small>Option-chain PCR</small><strong>${a.pcr==null?"Unavailable":a.pcr.toFixed(2)}</strong></div>
-        <div class="a104-kpi"><small>5m candle count</small><strong>${Number(i.candleCount)||0}</strong></div>
-        <div class="a104-kpi"><small>Quote / candle age</small><strong>${Number.isFinite(a.spotAge)?a.spotAge+"s":"—"} / ${Number.isFinite(Number(i.candleAgeSeconds))?i.candleAgeSeconds+"s":"—"}</strong></div>
-      </div><p class="muted">${escapeHtml(a.reason)}</p><small>Option quote timestamp coverage: ${(a.coverage*100).toFixed(0)}% · stale contracts: ${a.stale} · VWAP: ${escapeHtml(i.vwapStatus||"unknown")}</small>
-      <details class="a104-diagnostics"><summary>Historical candle diagnostics</summary><small>
-      Instrument: ${escapeHtml(i.diagnostic?.instrumentSymbol||"unresolved")} · Token: ${escapeHtml(String(i.diagnostic?.instrumentToken??"—"))}<br>
-      Raw: ${Number(i.diagnostic?.rawCandleCount)||0} · Valid: ${Number(i.diagnostic?.validCandleCount)||0} · Completed: ${Number(i.diagnostic?.completedCandleCount??i.candleCount)||0} · Rejected: ${Number(i.diagnostic?.rejectedCandleCount)||0}<br>
-      Retrieval: ${escapeHtml(i.diagnostic?.retrievalStatus||"not reported")} · Last completed: ${escapeHtml(i.diagnostic?.lastCompletedTimestamp||"—")}<br>
-      Last raw timestamp: ${escapeHtml(i.diagnostic?.lastRawTimestamp||"—")}<br>
-      Rejections — timestamp: ${Number(i.diagnostic?.rejectionReasons?.timestamp)||0}, OHLCV: ${Number(i.diagnostic?.rejectionReasons?.ohlcv)||0}, shape: ${Number(i.diagnostic?.rejectionReasons?.shape)||0}<br>
-      ${i.error ? "Error: "+escapeHtml(i.error) : ""}
-      </small></details></article>`;
+      const premium = a.decision === "PE BIAS" ? a.pePremium : a.cePremium;
+      const premiumLabel = `ATM CE ₹${a104Format(a.cePremium.current)} · PE ₹${a104Format(a.pePremium.current)}`;
+      const priceState = a.checks.priceBull ? "Above rising EMA" : a.checks.priceBear ? "Below falling EMA" : "Trend not aligned";
+      const emaState = a.checks.emaRising ? "Rising" : a.checks.emaFalling ? "Falling" : "Flat / unavailable";
+      const rsiState = a.checks.rsiBull ? "Bullish momentum" : a.checks.rsiBear ? "Bearish momentum" : "Neutral / extreme";
+      const candleState = a.candle.text;
+      const premiumState = a.cePremium.confirmed ? `CE +${a.cePremium.pct.toFixed(2)}%` : a.pePremium.confirmed ? `PE +${a.pePremium.pct.toFixed(2)}%` : premium.pct == null ? "Waiting for second snapshot" : "No premium confirmation";
+      const stateClass = a.decision === "CE BIAS" ? "bull" : a.decision === "PE BIAS" ? "bear" : "neutral";
+      const tile = (name, value, hint, status) => `<div class="entry-tile"><span>${name}</span><strong>${value}</strong><small>${escapeHtml(hint)}</small><em class="${status}">${status === "good" ? "CONFIRMED" : status === "bad" ? "NOT CONFIRMED" : "WAITING"}</em></div>`;
+      return `<article class="a104-card entry-card"><div class="entry-card-head"><div><h3>${title}</h3><small>Spot ₹${a104Format(m.spot)} · ATM ${escapeHtml(String(m.atmStrike??"—"))} · ${escapeHtml(m.expiry||"—")}</small></div><span class="decision-pill ${stateClass}">${a.decision}</span></div>
+        <div class="entry-tiles">
+          ${tile("PRICE", `₹${a104Format(m.spot)}`, priceState, a.checks.priceBull || a.checks.priceBear ? "good" : "wait")}
+          ${tile("EMA 20", a104Format(i.ema20), `Slope: ${emaState}`, a.checks.emaRising || a.checks.emaFalling ? "good" : "wait")}
+          ${tile("RSI 14", a104Format(i.rsi14), rsiState, a.checks.rsiBull || a.checks.rsiBear ? "good" : "wait")}
+          ${tile("CANDLE · 5M", i.candleCount ? `${Number(i.candleCount)} bars` : "Unavailable", candleState, a.candle.side === "BULL" || a.candle.side === "BEAR" ? "good" : "wait")}
+          ${tile("OPTION PREMIUM", premiumLabel, premiumState, a.cePremium.confirmed || a.pePremium.confirmed ? "good" : "wait")}
+        </div>
+        <div class="entry-decision"><div><small>FINAL DECISION</small><strong class="${stateClass}">${a.decision}</strong></div><p>${escapeHtml(a.reason)}</p></div>
+        <div class="entry-meta"><span>Quote age: ${Number.isFinite(a.spotAge)?a.spotAge+"s":"—"}</span><span>Last completed candle age: ${Number.isFinite(Number(i.candleAgeSeconds))?i.candleAgeSeconds+"s":"—"}</span><span>VWAP: ${i.vwap==null?"Unavailable":"₹"+a104Format(i.vwap)}</span><span>PCR: ${a.pcr==null?"—":a.pcr.toFixed(2)}</span></div>
+        <details class="a104-diagnostics"><summary>Data diagnostics</summary><small>Instrument: ${escapeHtml(i.diagnostic?.instrumentSymbol||"unresolved")} · Token: ${escapeHtml(String(i.diagnostic?.instrumentToken??"—"))}<br>Raw: ${Number(i.diagnostic?.rawCandleCount)||0} · Valid: ${Number(i.diagnostic?.validCandleCount)||0} · Completed: ${Number(i.diagnostic?.completedCandleCount??i.candleCount)||0} · Rejected: ${Number(i.diagnostic?.rejectedCandleCount)||0}<br>Retrieval: ${escapeHtml(i.diagnostic?.retrievalStatus||"not reported")} · Last completed: ${escapeHtml(i.diagnostic?.lastCompletedTimestamp||"—")}<br>Rejections — timestamp: ${Number(i.diagnostic?.rejectionReasons?.timestamp)||0}, OHLCV: ${Number(i.diagnostic?.rejectionReasons?.ohlcv)||0}, shape: ${Number(i.diagnostic?.rejectionReasons?.shape)||0}</small></details></article>`;
     }).join("");
     $("a104Markets").innerHTML = cards || "No market snapshots returned.";
-    const safe = markets.length === 2 && markets.every(m=>a104AnalyseMarket(m).valid);
-    $("a104Status").textContent = safe ? "Market-data quality checks passed. Review each instrument's independent decision." : "DATA GATE: one or both markets may be blocked. Read the reason shown on each card.";
+    const safe = markets.length === 2 && markets.every((m) => a104AnalyseMarket(m, previousMarkets.find(x=>x.symbol===m.symbol)||null).valid);
+    $("a104Status").textContent = safe ? "Live data checks passed. Each index has an independent five-point entry decision." : "DATA GATE: refresh and check each market's five entry indicators. Missing or stale data means NO TRADE.";
     $("a104Updated").textContent = "Worker snapshot: " + (payload.fetchedAt ? new Date(payload.fetchedAt).toLocaleTimeString("en-IN") : "unknown");
   }
   async function refreshAutomaticMarkets() {
@@ -1034,7 +1078,7 @@
     try {
       const response = await fetch(settings.backend + "/api/zerodha/auto-market", {method:"GET",credentials:"omit",cache:"no-store",headers:{Accept:"application/json",Authorization:"Bearer "+sessionId}});
       const data = await readBackendJson(response,"/api/zerodha/auto-market");
-      autoLastPayload = data; renderAutomaticMarkets(data);
+      const previous = autoLastPayload; renderAutomaticMarkets(data, previous); autoLastPayload = data;
     } catch (error) {
       $("a104Status").textContent = "Automatic analysis unavailable: " + error.message + ". Decision remains NO TRADE.";
     } finally { autoRefreshBusy = false; }

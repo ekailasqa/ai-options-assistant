@@ -376,3 +376,32 @@ button.primary, button.secondary, #a104Refresh { min-height:42px; border-radius:
 #v104Panel .a104-kpi strong { font-size:15px; }
 #v104Panel .a104-status { color:#7dd3fc; font-size:16px; }
 @media (max-width:640px) { .app-shell{width:calc(100% - 20px)} .app-header{align-items:flex-start} .hero-art{display:none} .hero-card{padding:22px} .panel{padding:14px} .pill{font-size:11px} }
+
+/* V10.5.0 final five-point entry screen */
+#performancePanel,#paperTracker,#paperHistory,#reportsPanel,#imageJournal,#historyTools,#legacyChecklist,#v9DecisionPanel,#v10Panel{display:none!important}
+#v104Panel{border:1px solid #355273!important;background:linear-gradient(145deg,#14243b,#0d1728)!important;padding:clamp(16px,2.5vw,24px)!important}
+#v104Panel h2{font-size:clamp(20px,2.5vw,25px);margin-bottom:8px}
+#v104Panel .a104-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:16px}
+#v104Panel .entry-card{padding:18px!important;background:linear-gradient(155deg,#1a2c46,#101a2b)!important;border:1px solid #365170!important;box-shadow:0 14px 35px #02081755}
+#v104Panel .entry-card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#v104Panel .entry-card-head h3{font-size:20px;margin:0 0 5px}
+#v104Panel .entry-card-head small{color:#9eb2cc}
+#v104Panel .decision-pill{padding:9px 13px;border-radius:999px;font-weight:850;font-size:13px;letter-spacing:.04em;background:#334155;color:#e2e8f0}
+#v104Panel .decision-pill.bull{background:#064e3b;color:#6ee7b7}#v104Panel .decision-pill.bear{background:#7f1d1d;color:#fecaca}
+#v104Panel .entry-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:17px 0}
+#v104Panel .entry-tile{position:relative;min-height:126px;padding:13px;border-radius:13px;background:#0b1729;border:1px solid #2b405d;display:flex;flex-direction:column;gap:7px;min-width:0}
+#v104Panel .entry-tile:last-child{grid-column:1/-1;min-height:104px}
+#v104Panel .entry-tile span{font-size:11px;font-weight:850;letter-spacing:.12em;color:#9db2ce}
+#v104Panel .entry-tile strong{font-size:clamp(18px,2vw,24px);line-height:1.15;overflow-wrap:anywhere;color:#f8fafc}
+#v104Panel .entry-tile small{color:#a8b8ce;line-height:1.35}
+#v104Panel .entry-tile em{font-style:normal;font-size:10px;font-weight:850;letter-spacing:.08em;margin-top:auto;color:#fbbf24}
+#v104Panel .entry-tile em.good{color:#6ee7b7}#v104Panel .entry-tile em.bad{color:#fca5a5}
+#v104Panel .entry-decision{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:16px;border-radius:14px;background:#091321;border:1px solid #314966}
+#v104Panel .entry-decision div{min-width:130px;display:flex;flex-direction:column;gap:5px}
+#v104Panel .entry-decision small{font-size:10px;letter-spacing:.13em;font-weight:850;color:#9eb2cc}
+#v104Panel .entry-decision strong{font-size:clamp(22px,3vw,30px);font-weight:900}
+#v104Panel .entry-decision strong.bull{color:#6ee7b7}#v104Panel .entry-decision strong.bear{color:#fca5a5}#v104Panel .entry-decision strong.neutral{color:#fbbf24}
+#v104Panel .entry-decision p{flex:1;min-width:180px;margin:0;color:#c4d2e3;line-height:1.5;font-size:13px}
+#v104Panel .entry-meta{display:flex;gap:8px 14px;flex-wrap:wrap;margin-top:12px;color:#9eb2cc;font-size:11px}
+#v104Panel .a104-diagnostics{margin-top:12px;color:#9eb2cc;font-size:12px}
+@media(max-width:520px){#v104Panel .entry-tiles{grid-template-columns:1fr 1fr}#v104Panel .entry-tile{min-height:116px;padding:11px}#v104Panel .entry-tile:last-child{grid-column:1/-1}}
