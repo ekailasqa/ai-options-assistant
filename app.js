@@ -539,15 +539,18 @@
       const fresh = Number.isFinite(ageMs) && ageMs >= -60000 && ageMs <= 180000;
       const parseExchangeTimestamp = value => {
         if (value == null || value === "") return NaN;
-        if (typeof value === "number" || (typeof value === "string" && /^\d+(\.\d+)?$/.test(String(value).trim()))) {
+        let parsed;
+        if (typeof value === "number" || (typeof value === "string" && /^\\d+(\\.\\d+)?$/.test(String(value).trim()))) {
           const raw = Number(value);
           if (!Number.isFinite(raw) || raw <= 0) return NaN;
-          return raw < 1e12 ? raw * 1000 : raw;
+          parsed = raw < 1e12 ? raw * 1000 : raw;
+        } else {
+          const rawText = String(value).trim();
+          const hasTimezone = /(?:Z|[+-]\\d{2}:?\\d{2})$/i.test(rawText);
+          parsed = Date.parse(hasTimezone ? rawText : rawText.replace(" ", "T") + "+05:30");
         }
-        const rawText = String(value).trim();
-        const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(rawText);
-        const parsed = Date.parse(hasTimezone ? rawText : rawText.replace(" ", "T") + "+05:30");
-        return Number.isFinite(parsed) ? parsed : NaN;
+        // Reject epoch/default placeholders; populated 1970 timestamps are not valid market data.
+        return Number.isFinite(parsed) && parsed >= Date.UTC(2000, 0, 1) ? parsed : NaN;
       };
       const nowMs = Date.now();
       const quoteTimestampValues = (data.chain || []).map(q => q.exchangeTimestamp);

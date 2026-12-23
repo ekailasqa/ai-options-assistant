@@ -16,7 +16,7 @@
 
 const APP_CONFIG = Object.freeze({
   application: "AI Options Assistant",
-  version: "10.0.0",
+  version: "10.0.1",
   broker: "Zerodha",
   markets: ["NIFTY 50", "SENSEX"],
   liveMarketData: "quote_snapshots",
@@ -265,16 +265,19 @@ async function kiteGet(path, env, accessToken) {
 function normalizeKiteTimestamp(value) {
   if (value == null || value === "") return null;
   let date;
-  if (typeof value === "number" || (typeof value === "string" && /^\d+(\.\d+)?$/.test(value.trim()))) {
+  if (typeof value === "number" || (typeof value === "string" && /^\\d+(\\.\\d+)?$/.test(value.trim()))) {
     const raw = Number(value);
+    if (!Number.isFinite(raw) || raw <= 0) return null;
     date = new Date(raw < 1e12 ? raw * 1000 : raw);
   } else {
     const text = String(value).trim();
-    const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text);
+    const hasTimezone = /(?:Z|[+-]\\d{2}:?\\d{2})$/i.test(text);
     // Kite timezone-less quote timestamps are India Standard Time.
     date = new Date(hasTimezone ? text : text.replace(" ", "T") + "+05:30");
   }
-  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  // Reject epoch/default placeholders and impossible historical market timestamps.
+  return Number.isFinite(date.getTime()) && date.getTime() >= Date.UTC(2000, 0, 1)
+    ? date.toISOString() : null;
 }
 
 function firstValidKiteTimestamp(...values) {
