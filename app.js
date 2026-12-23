@@ -929,7 +929,7 @@
   }
 
 
-  // V10.4: automatic NIFTY + BANK NIFTY 5-minute indicator dashboard.
+  // V10.4.2: automatic NIFTY + BANK NIFTY 5-minute indicator dashboard with candle diagnostics.
   // The Worker retrieves Kite historical candles; all decisions remain paper-only.
   let autoRefreshBusy = false;
   let autoLastPayload = null;
@@ -988,6 +988,7 @@
     if (!session) reason = "NSE regular session is closed.";
     else if (spotAge > 180 || !Number.isFinite(spotAge)) reason = "Underlying quote is stale or missing.";
     else if (coverage < .8 || stale > 0) reason = "Option-chain exchange timestamps are incomplete or stale.";
+    else if (ind.error) reason = "Historical candle request failed: " + String(ind.error).slice(0, 180);
     else if (!ind.valid || candleAge > 900 || !Number.isFinite(candleAge)) reason = "5-minute candle history is insufficient or stale.";
     else if (!Number.isFinite(vwap) || vwap <= 0) reason = "VWAP unavailable: valid positive intraday candle volume is required.";
     else if (spot > ema && spot > vwap && rsi >= 55 && rsi <= 70 && pcr >= 1.05) { decision = "CE BIAS"; reason = "Price above EMA20 and VWAP, RSI in bullish momentum band, and displayed-chain PCR confirms."; }
@@ -1009,7 +1010,13 @@
         <div class="a104-kpi"><small>Option-chain PCR</small><strong>${a.pcr==null?"Unavailable":a.pcr.toFixed(2)}</strong></div>
         <div class="a104-kpi"><small>5m candle count</small><strong>${Number(i.candleCount)||0}</strong></div>
         <div class="a104-kpi"><small>Quote / candle age</small><strong>${Number.isFinite(a.spotAge)?a.spotAge+"s":"—"} / ${Number.isFinite(Number(i.candleAgeSeconds))?i.candleAgeSeconds+"s":"—"}</strong></div>
-      </div><p class="muted">${escapeHtml(a.reason)}</p><small>Option quote timestamp coverage: ${(a.coverage*100).toFixed(0)}% · stale contracts: ${a.stale} · VWAP: ${escapeHtml(i.vwapStatus||"unknown")}</small></article>`;
+      </div><p class="muted">${escapeHtml(a.reason)}</p><small>Option quote timestamp coverage: ${(a.coverage*100).toFixed(0)}% · stale contracts: ${a.stale} · VWAP: ${escapeHtml(i.vwapStatus||"unknown")}</small>
+      <details class="a104-diagnostics"><summary>Historical candle diagnostics</summary><small>
+      Instrument: ${escapeHtml(i.diagnostic?.instrumentSymbol||"unresolved")} · Token: ${escapeHtml(String(i.diagnostic?.instrumentToken??"—"))}<br>
+      Raw: ${Number(i.diagnostic?.rawCandleCount)||0} · Valid: ${Number(i.diagnostic?.validCandleCount)||0} · Completed: ${Number(i.diagnostic?.completedCandleCount??i.candleCount)||0} · Rejected: ${Number(i.diagnostic?.rejectedCandleCount)||0}<br>
+      Retrieval: ${escapeHtml(i.diagnostic?.retrievalStatus||"not reported")} · Last candle: ${escapeHtml(i.diagnostic?.lastCompletedTimestamp||"—")}<br>
+      ${i.error ? "Error: "+escapeHtml(i.error) : ""}
+      </small></details></article>`;
     }).join("");
     $("a104Markets").innerHTML = cards || "No market snapshots returned.";
     const safe = markets.length === 2 && markets.every(m=>a104AnalyseMarket(m).valid);

@@ -1,4 +1,4 @@
-AI OPTIONS ASSISTANT V10.4.1 — AUTOMATIC NIFTY + BANK NIFTY
+AI OPTIONS ASSISTANT V10.4.2 — AUTOMATIC NIFTY + BANK NIFTY
 =========================================================
 
 PACKAGE CONTENTS
@@ -35,7 +35,7 @@ VALIDATION
 - Open the deployed app and connect Zerodha using the existing read-only connection flow.
 - Select “Refresh both markets”. During NSE market hours, separate NIFTY and BANK NIFTY cards should appear.
 - Check the 5-minute candle count, last completed candle age, EMA20, RSI14, VWAP status, spot timestamp and option-chain PCR.
-- The Worker now attaches historical-candle indicators to each market response. If Kite rejects the historical endpoint, an index token cannot be resolved, or required data is stale/incomplete, the dashboard must remain NO TRADE and show the reason.
+- The Worker attaches historical-candle indicators and per-index diagnostics to each market response. The dashboard shows the resolved instrument symbol/token, raw/valid/completed/rejected candle counts, retrieval status, last completed candle timestamp, and any safe error message. Each index candle request is isolated so a failure for one index does not hide the other index. If Kite rejects the historical endpoint, an index token cannot be resolved, or required data is stale/incomplete, the dashboard remains NO TRADE and shows the reason.
 - VWAP may be unavailable if Kite index candles do not contain valid positive volume. Do not guess a volume conversion or fabricate VWAP.
 
 SIGNAL SCREENING

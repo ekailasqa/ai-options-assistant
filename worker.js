@@ -16,7 +16,7 @@
 
 const APP_CONFIG = Object.freeze({
   application: "AI Options Assistant",
-  version: "10.4.1",
+  version: "10.4.2",
   broker: "Zerodha",
   markets: ["NIFTY 50", "NIFTY BANK"],
   liveMarketData: "quote_snapshots",
@@ -298,7 +298,7 @@ function firstValidKiteTimestamp(...values) {
 
 async function getNiftyOptionSnapshot(env, accessToken) {
   // Instrument master is cached in KV for one day; tokens/symbols are refreshed daily.
-  const cacheKey = "instrument-master:NFO:v2";
+  const cacheKey = "instrument-master:NFO:all:v3";
   let rows;
   const cached = await env.KITE_SESSIONS.get(cacheKey);
   if (cached) {
@@ -310,19 +310,12 @@ async function getNiftyOptionSnapshot(env, accessToken) {
     });
     if (!response.ok) throw new Error("Could not download the NFO instrument list from Kite.");
     const csv = await response.text();
-    const lines = csv.trim().split(/\r?\n/);
-    const headers = lines.shift().split(",");
-    rows = lines.map(line => {
-      const cols = line.split(",");
-      const row = {}; headers.forEach((h, i) => row[h] = cols[i] || ""); return row;
-    }).filter(r =>
-      String(r.tradingsymbol || "").startsWith("NIFTY") &&
-      r.segment === "NFO-OPT" &&
-      r.exchange === "NFO" &&
-      (r.instrument_type === "CE" || r.instrument_type === "PE")
-    );
+    // Cache the complete NFO option universe so NIFTY and BANKNIFTY share a valid master.
+    rows = parseKiteCsv(csv).filter(r => r.segment === "NFO-OPT" && r.exchange === "NFO" &&
+      (r.instrument_type === "CE" || r.instrument_type === "PE"));
     await env.KITE_SESSIONS.put(cacheKey, JSON.stringify(rows), { expirationTtl: 86400 });
   }
+  rows = rows.filter(r => String(r.tradingsymbol || "").startsWith("NIFTY"));
   const today = new Date().toISOString().slice(0, 10);
   const expiries = [...new Set(rows.map(r => r.expiry).filter(e => e >= today))].sort();
   if (!expiries.length) throw new Error("No unexpired NIFTY options found in the instrument list.");
@@ -359,38 +352,51 @@ async function getNiftyOptionSnapshot(env, accessToken) {
 
 
 async function getAutomaticMarketSnapshots(env, accessToken) {
+  const safe = async (label, task) => {
+    try { return await task(); }
+    catch (error) { return { symbol: label, indicators: { interval: "5minute", candleCount: 0, ema20: null, rsi14: null, vwap: null, vwapStatus: "UNAVAILABLE", valid: false, error: String(error?.message || error).slice(0, 240), diagnostic: { retrievalStatus: "REQUEST_FAILED" } } }; }
+  };
   const [nifty, bank, niftyIndicators, bankIndicators] = await Promise.all([
     getUnderlyingSnapshot(env, accessToken, "NIFTY", "NSE:NIFTY 50"),
     getUnderlyingSnapshot(env, accessToken, "BANKNIFTY", "NSE:NIFTY BANK"),
-    getIndexIndicators(env, accessToken, "NIFTY 50"),
-    getIndexIndicators(env, accessToken, "NIFTY BANK")
+    safe("NIFTY 50", () => getIndexIndicators(env, accessToken, "NIFTY 50")),
+    safe("NIFTY BANK", () => getIndexIndicators(env, accessToken, "NIFTY BANK"))
   ]);
   nifty.symbol = "NIFTY";
   bank.symbol = "BANKNIFTY";
-  nifty.indicators = niftyIndicators;
-  bank.indicators = bankIndicators;
+  nifty.indicators = niftyIndicators.indicators || niftyIndicators;
+  bank.indicators = bankIndicators.indicators || bankIndicators;
   return [nifty, bank];
 }
 
 // Resolve the NSE index instrument token from Kite's instrument master; never guess tokens.
 async function getIndexInstrumentToken(env, accessToken, symbol) {
-  const key = "instrument-master:NSE:indices:v1";
+  const key = "instrument-master:NSE:indices:v2";
   let rows;
   const cached = await env.KITE_SESSIONS.get(key);
   if (cached) { try { rows = JSON.parse(cached); } catch { rows = null; } }
-  if (!rows) {
+  let cacheSource = "KV";
+  if (!Array.isArray(rows) || !rows.length) {
+    cacheSource = "Kite instrument master";
     const response = await fetch(`${KITE_API}/instruments/NSE`, {
       headers: { "X-Kite-Version": "3", "Authorization": `token ${env.KITE_API_KEY}:${accessToken}` }
     });
-    if (!response.ok) throw new Error("Could not download NSE instrument master for index candles.");
+    if (!response.ok) throw new Error(`NSE instrument master request failed (HTTP ${response.status}).`);
     const csv = await response.text();
-    rows = parseKiteCsv(csv).filter(r => r.segment === "INDICES");
+    rows = parseKiteCsv(csv).filter(r => String(r.segment || "").toUpperCase() === "INDICES");
+    if (!rows.length) throw new Error("NSE instrument master returned no INDICES rows; check Kite instrument-master response.");
     await env.KITE_SESSIONS.put(key, JSON.stringify(rows), { expirationTtl: 86400 });
   }
-  const found = rows.find(r => r.tradingsymbol === symbol && r.segment === "INDICES");
+  const wanted = String(symbol).trim().toUpperCase();
+  const found = rows.find(r => String(r.tradingsymbol || "").trim().toUpperCase() === wanted) ||
+    rows.find(r => String(r.name || "").trim().toUpperCase() === wanted);
   const token = Number(found?.instrument_token);
-  if (!Number.isSafeInteger(token) || token <= 0) throw new Error(`Kite index instrument token not found for ${symbol}.`);
-  return token;
+  if (!Number.isSafeInteger(token) || token <= 0) {
+    const available = rows.filter(r => /NIFTY/.test(`${r.tradingsymbol || ""} ${r.name || ""}`.toUpperCase()))
+      .map(r => `${r.tradingsymbol || "?"}/${r.name || "?"}`).slice(0, 12).join(", ");
+    throw new Error(`Kite index token not found for ${symbol}. Matching index symbols: ${available || "none"}.`);
+  }
+  return { token, tradingsymbol: found.tradingsymbol || symbol, name: found.name || symbol, cacheSource };
 }
 
 // Kite CSV fields can contain quoted commas; use a small RFC-4180-compatible row parser.
@@ -463,7 +469,7 @@ function calculateIndicators(candles) {
 }
 
 async function getIndexIndicators(env, accessToken, symbol) {
-  const token = await getIndexInstrumentToken(env, accessToken, symbol);
+  const resolved = await getIndexInstrumentToken(env, accessToken, symbol);
   const now = new Date();
   const from = new Date(now.getTime() - 7 * 86400000);
   const stamp = d => {
@@ -471,23 +477,41 @@ async function getIndexIndicators(env, accessToken, symbol) {
     const p = Object.fromEntries(parts.map(x => [x.type, x.value]));
     return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
   };
-  const query = new URLSearchParams({ from: stamp(from), to: stamp(now), oi: "0" });
-  const result = await kiteGet(`/instruments/historical/${token}/5minute?${query.toString()}`, env, accessToken);
+  const fromText = stamp(from), toText = stamp(now);
+  const query = new URLSearchParams({ from: fromText, to: toText, oi: "0" });
+  const endpoint = `/instruments/historical/${resolved.token}/5minute?${query.toString()}`;
+  const result = await kiteGet(endpoint, env, accessToken);
   const raw = result.data?.candles;
-  if (!Array.isArray(raw)) throw new Error(`Kite returned no 5-minute candles for ${symbol}.`);
+  if (!Array.isArray(raw)) throw new Error(`Kite historical response for ${symbol} did not contain data.candles (instrument ${resolved.token}).`);
   const candleMap = new Map();
-  raw.map(row => ({ timestamp: normalizeKiteTimestamp(row[0]), open: Number(row[1]), high: Number(row[2]), low: Number(row[3]), close: Number(row[4]), volume: Number(row[5]) }))
-    .filter(c => c.timestamp && [c.open,c.high,c.low,c.close,c.volume].every(Number.isFinite) && c.high >= c.low && c.volume >= 0)
-    .forEach(c => candleMap.set(c.timestamp, c));
+  let rejected = 0;
+  for (const row of raw) {
+    const candle = { timestamp: normalizeKiteTimestamp(row?.[0]), open: Number(row?.[1]), high: Number(row?.[2]), low: Number(row?.[3]), close: Number(row?.[4]), volume: Number(row?.[5]) };
+    const valid = candle.timestamp && [candle.open,candle.high,candle.low,candle.close,candle.volume].every(Number.isFinite) &&
+      candle.open > 0 && candle.high > 0 && candle.low > 0 && candle.close > 0 && candle.high >= candle.low &&
+      candle.high >= Math.max(candle.open,candle.close) && candle.low <= Math.min(candle.open,candle.close) && candle.volume >= 0;
+    if (!valid) { rejected++; continue; }
+    candleMap.set(candle.timestamp, candle);
+  }
   const nowMs = Date.now();
-  const candles = [...candleMap.values()]
-    .filter(c => new Date(c.timestamp).getTime() + 5 * 60 * 1000 <= nowMs)
-    .sort((a,b) => new Date(a.timestamp) - new Date(b.timestamp));
-  return calculateIndicators(candles);
+  const allValid = [...candleMap.values()].sort((a,b)=>new Date(a.timestamp)-new Date(b.timestamp));
+  // Ignore the currently forming five-minute bar; indicators use completed bars only.
+  const candles = allValid.filter(c => new Date(c.timestamp).getTime() + 5 * 60 * 1000 <= nowMs);
+  const indicators = calculateIndicators(candles);
+  return { ...indicators, diagnostic: {
+    symbol, instrumentToken: resolved.token, instrumentSymbol: resolved.tradingsymbol,
+    instrumentName: resolved.name, instrumentMasterSource: resolved.cacheSource,
+    endpointInterval: "5minute", requestedFromIST: fromText, requestedToIST: toText,
+    rawCandleCount: raw.length, validCandleCount: allValid.length,
+    completedCandleCount: candles.length, rejectedCandleCount: rejected,
+    lastRawTimestamp: raw.length ? String(raw[raw.length - 1]?.[0] ?? "") : null,
+    lastCompletedTimestamp: candles.length ? candles[candles.length - 1].timestamp : null,
+    retrievalStatus: raw.length ? (candles.length ? "CANDLES_RECEIVED" : "NO_VALID_COMPLETED_CANDLES") : "EMPTY_CANDLE_ARRAY"
+  }};
 }
 
 async function getUnderlyingSnapshot(env, accessToken, prefix, quoteSymbol) {
-  const instrumentKey = "instrument-master:NFO:v2";
+  const instrumentKey = "instrument-master:NFO:all:v3";
   let rows;
   const cached = await env.KITE_SESSIONS.get(instrumentKey);
   if (cached) { try { rows = JSON.parse(cached); } catch { rows = null; } }
