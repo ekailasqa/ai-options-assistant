@@ -16,7 +16,7 @@
 
 const APP_CONFIG = Object.freeze({
   application: "AI Options Assistant",
-  version: "10.4.2",
+  version: "10.4.3",
   broker: "Zerodha",
   markets: ["NIFTY 50", "NIFTY BANK"],
   liveMarketData: "quote_snapshots",
@@ -273,13 +273,13 @@ async function kiteGet(path, env, accessToken) {
 function normalizeKiteTimestamp(value) {
   if (value == null || value === "") return null;
   let date;
-  if (typeof value === "number" || (typeof value === "string" && /^\\d+(\\.\\d+)?$/.test(value.trim()))) {
+  if (typeof value === "number" || (typeof value === "string" && /^\d+(\.\d+)?$/.test(value.trim()))) {
     const raw = Number(value);
     if (!Number.isFinite(raw) || raw <= 0) return null;
     date = new Date(raw < 1e12 ? raw * 1000 : raw);
   } else {
     const text = String(value).trim();
-    const hasTimezone = /(?:Z|[+-]\\d{2}:?\\d{2})$/i.test(text);
+    const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text);
     // Kite timezone-less quote timestamps are India Standard Time.
     date = new Date(hasTimezone ? text : text.replace(" ", "T") + "+05:30");
   }
@@ -485,12 +485,28 @@ async function getIndexIndicators(env, accessToken, symbol) {
   if (!Array.isArray(raw)) throw new Error(`Kite historical response for ${symbol} did not contain data.candles (instrument ${resolved.token}).`);
   const candleMap = new Map();
   let rejected = 0;
+  const rejectionReasons = { timestamp: 0, ohlcv: 0, shape: 0 };
+  let firstRawRow = null;
   for (const row of raw) {
-    const candle = { timestamp: normalizeKiteTimestamp(row?.[0]), open: Number(row?.[1]), high: Number(row?.[2]), low: Number(row?.[3]), close: Number(row?.[4]), volume: Number(row?.[5]) };
-    const valid = candle.timestamp && [candle.open,candle.high,candle.low,candle.close,candle.volume].every(Number.isFinite) &&
+    if (firstRawRow === null) firstRawRow = row;
+    // Kite historical candles are normally arrays: [timestamp, open, high, low, close, volume, oi].
+    // Accept object-shaped rows as a defensive compatibility path as well.
+    const isArray = Array.isArray(row);
+    const timestampRaw = isArray ? row?.[0] : (row?.date ?? row?.timestamp);
+    const candle = {
+      timestamp: normalizeKiteTimestamp(timestampRaw),
+      open: Number(isArray ? row?.[1] : row?.open),
+      high: Number(isArray ? row?.[2] : row?.high),
+      low: Number(isArray ? row?.[3] : row?.low),
+      close: Number(isArray ? row?.[4] : row?.close),
+      volume: Number(isArray ? row?.[5] : row?.volume)
+    };
+    if (!isArray && (!row || typeof row !== "object")) { rejected++; rejectionReasons.shape++; continue; }
+    if (!candle.timestamp) { rejected++; rejectionReasons.timestamp++; continue; }
+    const validOhlcv = [candle.open,candle.high,candle.low,candle.close,candle.volume].every(Number.isFinite) &&
       candle.open > 0 && candle.high > 0 && candle.low > 0 && candle.close > 0 && candle.high >= candle.low &&
       candle.high >= Math.max(candle.open,candle.close) && candle.low <= Math.min(candle.open,candle.close) && candle.volume >= 0;
-    if (!valid) { rejected++; continue; }
+    if (!validOhlcv) { rejected++; rejectionReasons.ohlcv++; continue; }
     candleMap.set(candle.timestamp, candle);
   }
   const nowMs = Date.now();
@@ -504,7 +520,9 @@ async function getIndexIndicators(env, accessToken, symbol) {
     endpointInterval: "5minute", requestedFromIST: fromText, requestedToIST: toText,
     rawCandleCount: raw.length, validCandleCount: allValid.length,
     completedCandleCount: candles.length, rejectedCandleCount: rejected,
-    lastRawTimestamp: raw.length ? String(raw[raw.length - 1]?.[0] ?? "") : null,
+    lastRawTimestamp: raw.length ? String(Array.isArray(raw[raw.length - 1]) ? raw[raw.length - 1]?.[0] ?? "" : raw[raw.length - 1]?.date ?? raw[raw.length - 1]?.timestamp ?? "") : null,
+    firstRawRowSample: firstRawRow,
+    rejectionReasons,
     lastCompletedTimestamp: candles.length ? candles[candles.length - 1].timestamp : null,
     retrievalStatus: raw.length ? (candles.length ? "CANDLES_RECEIVED" : "NO_VALID_COMPLETED_CANDLES") : "EMPTY_CANDLE_ARRAY"
   }};

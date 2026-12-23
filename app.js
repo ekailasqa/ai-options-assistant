@@ -1014,7 +1014,9 @@
       <details class="a104-diagnostics"><summary>Historical candle diagnostics</summary><small>
       Instrument: ${escapeHtml(i.diagnostic?.instrumentSymbol||"unresolved")} · Token: ${escapeHtml(String(i.diagnostic?.instrumentToken??"—"))}<br>
       Raw: ${Number(i.diagnostic?.rawCandleCount)||0} · Valid: ${Number(i.diagnostic?.validCandleCount)||0} · Completed: ${Number(i.diagnostic?.completedCandleCount??i.candleCount)||0} · Rejected: ${Number(i.diagnostic?.rejectedCandleCount)||0}<br>
-      Retrieval: ${escapeHtml(i.diagnostic?.retrievalStatus||"not reported")} · Last candle: ${escapeHtml(i.diagnostic?.lastCompletedTimestamp||"—")}<br>
+      Retrieval: ${escapeHtml(i.diagnostic?.retrievalStatus||"not reported")} · Last completed: ${escapeHtml(i.diagnostic?.lastCompletedTimestamp||"—")}<br>
+      Last raw timestamp: ${escapeHtml(i.diagnostic?.lastRawTimestamp||"—")}<br>
+      Rejections — timestamp: ${Number(i.diagnostic?.rejectionReasons?.timestamp)||0}, OHLCV: ${Number(i.diagnostic?.rejectionReasons?.ohlcv)||0}, shape: ${Number(i.diagnostic?.rejectionReasons?.shape)||0}<br>
       ${i.error ? "Error: "+escapeHtml(i.error) : ""}
       </small></details></article>`;
     }).join("");

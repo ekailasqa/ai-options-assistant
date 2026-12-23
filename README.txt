@@ -1,4 +1,4 @@
-AI OPTIONS ASSISTANT V10.4.2 — AUTOMATIC NIFTY + BANK NIFTY
+AI OPTIONS ASSISTANT V10.4.3 — AUTOMATIC NIFTY + BANK NIFTY
 =========================================================
 
 PACKAGE CONTENTS
@@ -48,4 +48,4 @@ SECURITY
 Never place KITE_API_SECRET, Kite access tokens, request tokens or session IDs in frontend files, GitHub, screenshots or chat. The browser stores only the app's opaque short-lived session ID. No order-placement route is included.
 
 VALIDATION LIMITATION
-JavaScript syntax and package contents were checked locally. A live end-to-end Kite test cannot be performed from this build environment because it cannot use your private Zerodha session or deploy to your Cloudflare account. Confirm the live response after deploying and reconnecting; do not treat the package as live-verified until that succeeds.
+The Kite timestamp parser now correctly recognizes timezone offsets such as +0530 and timezone-less IST timestamps. Rejection diagnostics distinguish timestamp, OHLCV and row-shape failures. JavaScript syntax and package contents were checked locally. A live end-to-end Kite test cannot be performed from this build environment because it cannot use your private Zerodha session or deploy to your Cloudflare account. Confirm the live response after deploying and reconnecting; do not treat the package as live-verified until that succeeds.
