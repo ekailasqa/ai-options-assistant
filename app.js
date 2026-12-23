@@ -929,7 +929,7 @@
   }
 
 
-  // V10.5.0: five-point NIFTY + BANK NIFTY entry decision dashboard.
+  // V10.5.1: five-point entry dashboard with breakout + EMA20 pullback setups.
   // The Worker retrieves Kite historical candles; all decisions remain paper-only.
   let autoRefreshBusy = false;
   let autoLastPayload = null;
@@ -950,11 +950,11 @@
         #v104Panel .a104-status{font-weight:700;margin:8px 0} #v104Panel button{padding:10px 14px;border:0;border-radius:9px;background:#2563eb;color:white;font-weight:650;cursor:pointer}
       </style>
       <h2>AI Options Assistant · Automatic Market Analysis</h2>
-      <p class="muted">Five checks before entry: PRICE · EMA 20 · RSI 14 · completed 5-minute CANDLE · ATM OPTION PREMIUM. Each index receives its own CE BIAS / PE BIAS / NO TRADE decision.</p>
+      <p class="muted">Five checks before entry: PRICE · EMA 20 · RSI 14 · completed 5-minute CANDLE · ATM OPTION PREMIUM. Breakout and EMA20 pullback-reversal setups are checked independently for NIFTY and BANK NIFTY.</p>
       <div class="button-row"><button id="a104Refresh">Refresh both markets</button><span id="a104Updated" class="muted">Waiting for Kite session…</span></div>
       <div id="a104Status" class="a104-status" aria-live="polite">Connect Zerodha read-only to begin automatic analysis.</div>
       <div id="a104Markets" class="a104-grid"><div class="a104-card">NIFTY: waiting for market data.</div><div class="a104-card">BANK NIFTY: waiting for market data.</div></div>
-      <p class="muted">Transparent rule-based screening, not predictive AI. Premium confirmation compares the current ATM CE/PE quote with the prior refresh. Candle confirmation requires a completed 5-minute close beyond the previous 10-candle high/low. Missing, stale or conflicting inputs produce NO TRADE. VWAP is shown only when valid volume exists. No orders are placed.</p>`;
+      <p class="muted">Transparent rule-based screening, not predictive AI. Two setups are checked: a 5-candle breakout or an EMA20 pullback-and-reversal. ATM premium confirmation compares the same strike and expiry across refreshes. Missing, stale or conflicting inputs produce NO TRADE. VWAP is supplementary when valid volume exists. No orders are placed.</p>`;
     host.parentElement.insertBefore(panel, host);
     $("a104Refresh").addEventListener("click", refreshAutomaticMarkets);
   }
@@ -973,25 +973,49 @@
     return item && Number.isFinite(Number(item.ltp)) && Number(item.ltp) > 0 ? Number(item.ltp) : null;
   }
   function a104PremiumChange(market, previousMarket, type) {
+    const currentStrike = Number(market.atmStrike);
     const current = a104FindAtmPremium(market, type);
-    const previous = previousMarket ? a104FindAtmPremium(previousMarket, type) : null;
-    if (!(current > 0) || !(previous > 0)) return { current, previous, pct: null, confirmed: false };
+    // Compare the same strike across snapshots even if ATM moved between refreshes.
+    const previousItem = previousMarket && Array.isArray(previousMarket.chain)
+      ? previousMarket.chain.find(x => x.type === type && Number(x.strike) === currentStrike)
+      : null;
+    const previous = previousItem && Number.isFinite(Number(previousItem.ltp)) && Number(previousItem.ltp) > 0
+      ? Number(previousItem.ltp) : null;
+    if (!(current > 0) || !(previous > 0)) return { current, previous, pct: null, confirmed: false, strike: currentStrike };
     const pct = (current - previous) / previous * 100;
-    return { current, previous, pct, confirmed: pct >= 0.3 };
+    return { current, previous, pct, confirmed: pct >= 0.3, strike: currentStrike };
   }
-  function a104CandleBreak(market) {
+  function a104CandleSignal(market, ema) {
     const rows = Array.isArray(market.indicators?.recentCandles) ? market.indicators.recentCandles : [];
-    if (rows.length < 11) return { side: "NONE", text: "Need 11 completed candles" };
+    if (rows.length < 6 || !Number.isFinite(Number(ema))) return { side: "NONE", setup: "NONE", text: "Need at least 6 completed candles" };
     const last = rows[rows.length - 1];
-    const prior = rows.slice(-11, -1);
-    const priorHigh = Math.max(...prior.map(x => Number(x.high)));
-    const priorLow = Math.min(...prior.map(x => Number(x.low)));
-    if (Number(last.close) > priorHigh) return { side: "BULL", text: "5m close broke above prior 10-candle high" };
-    if (Number(last.close) < priorLow) return { side: "BEAR", text: "5m close broke below prior 10-candle low" };
+    const priorFive = rows.slice(-6, -1);
+    const highs = priorFive.map(x => Number(x.high)).filter(Number.isFinite);
+    const lows = priorFive.map(x => Number(x.low)).filter(Number.isFinite);
+    if (highs.length !== 5 || lows.length !== 5) return { side: "NONE", setup: "NONE", text: "Recent candle OHLC data is incomplete" };
+    const priorHigh = Math.max(...highs), priorLow = Math.min(...lows);
+    const close = Number(last.close), open = Number(last.open), high = Number(last.high), low = Number(last.low);
+    if (![close, open, high, low].every(Number.isFinite)) return { side: "NONE", setup: "NONE", text: "Last completed candle OHLC is invalid" };
+    if (close > priorHigh) return { side: "BULL", setup: "BREAKOUT", text: "5m close broke above prior 5-candle high" };
+    if (close < priorLow) return { side: "BEAR", setup: "BREAKOUT", text: "5m close broke below prior 5-candle low" };
+
+    // Pullback: one of the preceding three completed candles tests EMA20,
+    // then the latest completed candle reverses through the immediately prior candle.
+    const emaValue = Number(ema), tolerance = emaValue * 0.0015;
+    const setupCandles = rows.slice(-4, -1);
+    const bullishTouch = setupCandles.some(c => Number(c.low) <= emaValue + tolerance && Number(c.close) >= emaValue - tolerance);
+    const bearishTouch = setupCandles.some(c => Number(c.high) >= emaValue - tolerance && Number(c.close) <= emaValue + tolerance);
     const previous = rows[rows.length - 2];
-    if (Number(last.close) > Number(previous.close)) return { side: "UP", text: "Last completed candle closed higher; no breakout" };
-    if (Number(last.close) < Number(previous.close)) return { side: "DOWN", text: "Last completed candle closed lower; no breakdown" };
-    return { side: "FLAT", text: "Last completed candle is flat" };
+    const previousHigh = Number(previous.high), previousLow = Number(previous.low);
+    if (bullishTouch && close > open && close > previousHigh && close > emaValue) {
+      return { side: "BULL", setup: "PULLBACK", text: "EMA20 pullback held; bullish 5m reversal closed above prior candle high" };
+    }
+    if (bearishTouch && close < open && close < previousLow && close < emaValue) {
+      return { side: "BEAR", setup: "PULLBACK", text: "EMA20 pullback rejected; bearish 5m reversal closed below prior candle low" };
+    }
+    if (close > Number(previous.close)) return { side: "UP", setup: "NONE", text: "Last candle closed higher; no breakout or confirmed pullback" };
+    if (close < Number(previous.close)) return { side: "DOWN", setup: "NONE", text: "Last candle closed lower; no breakdown or confirmed pullback" };
+    return { side: "FLAT", setup: "NONE", text: "No confirmed breakout or EMA20 pullback reversal" };
   }
   function a104AnalyseMarket(market, previousMarket) {
     const chain = Array.isArray(market.chain) ? market.chain : [];
@@ -1006,7 +1030,7 @@
     const candleAge = Number(ind.candleAgeSeconds);
     const session = isNseSessionWindow();
     const spot = Number(market.spot), ema = Number(ind.ema20), previousEma = Number(ind.previousEma20), rsi = Number(ind.rsi14);
-    const candle = a104CandleBreak(market);
+    const candle = a104CandleSignal(market, ema);
     const cePremium = a104PremiumChange(market, previousMarket, "CE");
     const pePremium = a104PremiumChange(market, previousMarket, "PE");
     const baseValid = session && spotAge >= 0 && spotAge <= 180 && coverage >= .8 && stale === 0 &&
@@ -1027,10 +1051,10 @@
     else if (coverage < .8 || stale > 0) reason = "Option-chain exchange timestamps are incomplete or stale.";
     else if (ind.error) reason = "Historical candle request failed: " + String(ind.error).slice(0, 180);
     else if (!ind.valid || candleAge > 600 || !Number.isFinite(candleAge)) reason = "Completed 5-minute candle is stale or indicator history is insufficient.";
-    else if (ceConfirmed) { decision = "CE BIAS"; reason = "Price above rising EMA20, RSI bullish, completed candle broke above the prior 10-candle high, and ATM CE premium rose at least 0.3% since the previous refresh."; }
-    else if (peConfirmed) { decision = "PE BIAS"; reason = "Price below falling EMA20, RSI bearish, completed candle broke below the prior 10-candle low, and ATM PE premium rose at least 0.3% since the previous refresh."; }
-    else if (!cePremium.confirmed && !pePremium.confirmed) reason = "Option-premium confirmation is not available yet. Refresh again after a new quote snapshot.";
-    else if (candle.side !== "BULL" && candle.side !== "BEAR") reason = "No confirmed 10-candle breakout or breakdown.";
+    else if (ceConfirmed) { decision = "CE BIAS"; reason = `${candle.setup === "PULLBACK" ? "EMA20 pullback reversal" : "5-candle breakout"} confirmed with price above rising EMA20, RSI bullish and same-strike ATM CE premium rising at least 0.3%.`; }
+    else if (peConfirmed) { decision = "PE BIAS"; reason = `${candle.setup === "PULLBACK" ? "EMA20 pullback rejection" : "5-candle breakdown"} confirmed with price below falling EMA20, RSI bearish and same-strike ATM PE premium rising at least 0.3%.`; }
+    else if (!cePremium.confirmed && !pePremium.confirmed) reason = "Option-premium confirmation is not available yet. Refresh again after a new quote snapshot; the first refresh establishes the baseline.";
+    else if (candle.side !== "BULL" && candle.side !== "BEAR") reason = "Neither a 5-candle breakout/breakdown nor a confirmed EMA20 pullback reversal has occurred.";
     else if ((priceBull && !rsiBull) || (priceBear && !rsiBear)) reason = "RSI momentum does not confirm the price trend.";
     else reason = "Price and EMA direction, RSI, candle structure and option premium are not aligned.";
     return {decision,reason,pcr,coverage,stale,spotAge,valid:baseValid,ind,candle,cePremium,pePremium,
@@ -1049,7 +1073,7 @@
       const emaState = a.checks.emaRising ? "Rising" : a.checks.emaFalling ? "Falling" : "Flat / unavailable";
       const rsiState = a.checks.rsiBull ? "Bullish momentum" : a.checks.rsiBear ? "Bearish momentum" : "Neutral / extreme";
       const candleState = a.candle.text;
-      const premiumState = a.cePremium.confirmed ? `CE +${a.cePremium.pct.toFixed(2)}%` : a.pePremium.confirmed ? `PE +${a.pePremium.pct.toFixed(2)}%` : premium.pct == null ? "Waiting for second snapshot" : "No premium confirmation";
+      const premiumState = a.cePremium.confirmed ? `Same-strike CE +${a.cePremium.pct.toFixed(2)}%` : a.pePremium.confirmed ? `Same-strike PE +${a.pePremium.pct.toFixed(2)}%` : (a.cePremium.pct == null && a.pePremium.pct == null) ? "Waiting for second snapshot / same-strike baseline" : "No premium confirmation";
       const stateClass = a.decision === "CE BIAS" ? "bull" : a.decision === "PE BIAS" ? "bear" : "neutral";
       const tile = (name, value, hint, status) => `<div class="entry-tile"><span>${name}</span><strong>${value}</strong><small>${escapeHtml(hint)}</small><em class="${status}">${status === "good" ? "CONFIRMED" : status === "bad" ? "NOT CONFIRMED" : "WAITING"}</em></div>`;
       return `<article class="a104-card entry-card"><div class="entry-card-head"><div><h3>${title}</h3><small>Spot ₹${a104Format(m.spot)} · ATM ${escapeHtml(String(m.atmStrike??"—"))} · ${escapeHtml(m.expiry||"—")}</small></div><span class="decision-pill ${stateClass}">${a.decision}</span></div>

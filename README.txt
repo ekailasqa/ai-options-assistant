@@ -39,9 +39,7 @@ VALIDATION
 - VWAP may be unavailable if Kite index candles do not contain valid positive volume. Do not guess a volume conversion or fabricate VWAP.
 
 SIGNAL SCREENING
-- CE bias: spot above EMA20 and VWAP, RSI14 in 55–70 band, displayed option-chain PCR >= 1.05.
-- PE bias: spot below EMA20 and VWAP, RSI14 in 30–45 band, displayed option-chain PCR <= 0.95.
-- Otherwise: NO TRADE.
+- The V10.5.1 five-point entry engine uses PRICE, EMA20 direction, RSI14, completed-candle breakout/pullback confirmation and same-strike option-premium confirmation. PCR and VWAP are displayed as context, not mandatory signal gates.
 - These are deterministic screening rules, not predictive AI, a guarantee, or an instruction to place an order.
 
 SECURITY
@@ -51,10 +49,13 @@ VALIDATION LIMITATION
 The Kite timestamp parser now correctly recognizes timezone offsets such as +0530 and timezone-less IST timestamps. Rejection diagnostics distinguish timestamp, OHLCV and row-shape failures. JavaScript syntax and package contents were checked locally. A live end-to-end Kite test cannot be performed from this build environment because it cannot use your private Zerodha session or deploy to your Cloudflare account. Confirm the live response after deploying and reconnecting; do not treat the package as live-verified until that succeeds.
 
 
-V10.5.0 FINAL FIVE-POINT ENTRY SCREEN
+V10.5.1 FINAL FIVE-POINT ENTRY SCREEN — BREAKOUT + PULLBACK
 - Main decision screen shows PRICE, EMA 20, RSI 14, completed 5-minute CANDLE and ATM OPTION PREMIUM for NIFTY and BANK NIFTY.
-- CE BIAS requires: spot above rising EMA20, RSI 55-70, latest completed 5-minute candle closing above the prior 10-candle high, and ATM CE premium up at least 0.3% versus the prior refresh.
-- PE BIAS requires the inverse: spot below falling EMA20, RSI 30-45, latest completed 5-minute candle closing below the prior 10-candle low, and ATM PE premium up at least 0.3% versus the prior refresh.
+- Breakout CE setup: spot above rising EMA20, RSI 55-70, latest completed 5-minute candle closes above the previous 5 completed candles' high, and same-strike ATM CE premium rises at least 0.3% versus the previous refresh.
+- Breakout PE setup: spot below falling EMA20, RSI 30-45, latest completed 5-minute candle closes below the previous 5 completed candles' low, and same-strike ATM PE premium rises at least 0.3% versus the previous refresh.
+- Pullback CE setup: rising EMA20; one of the preceding three completed candles tests/holds the EMA20 zone (0.15% tolerance); the latest completed candle is bullish, closes above the immediately prior candle high and above EMA20; same-strike ATM CE premium rises at least 0.3%.
+- Pullback PE setup: falling EMA20; one of the preceding three completed candles tests/rejects the EMA20 zone (0.15% tolerance); the latest completed candle is bearish, closes below the immediately prior candle low and below EMA20; same-strike ATM PE premium rises at least 0.3%.
+- Option premium comparison uses the current ATM strike in both snapshots, so an ATM shift does not compare different strikes. First refresh establishes a baseline.
 - The first quote refresh establishes a premium baseline; refresh again for premium comparison. Missing/stale/conflicting inputs return NO TRADE.
 - VWAP is displayed as supplemental information only when valid positive candle volume is available; it is not required for the five-point decision.
 - Paper-trading UI is hidden. Kite remains read-only; no order placement is implemented.
