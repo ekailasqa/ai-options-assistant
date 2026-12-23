@@ -16,9 +16,9 @@
 
 const APP_CONFIG = Object.freeze({
   application: "AI Options Assistant",
-  version: "10.0.1",
+  version: "10.3.0",
   broker: "Zerodha",
-  markets: ["NIFTY 50", "SENSEX"],
+  markets: ["NIFTY 50", "NIFTY BANK"],
   liveMarketData: "quote_snapshots",
   paperTrading: true,
   realOrdersEnabled: false,
@@ -57,6 +57,7 @@ export default {
             "/auth/zerodha/callback",
             "/api/zerodha/summary",
             "/api/zerodha/market",
+            "/api/zerodha/auto-market",
             "/api/zerodha/session"
           ]
         }, 200, origin, allowedOrigin);
@@ -120,6 +121,13 @@ export default {
         if (!session) return json({ connected: false, error: "Please connect Zerodha again." }, 401, origin, allowedOrigin);
         const market = await getNiftyOptionSnapshot(env, session.accessToken);
         return json({ connected: true, mode: "read_only_quote_snapshot", ...market }, 200, origin, allowedOrigin);
+      }
+      
+      if (request.method === "GET" && url.pathname === "/api/zerodha/auto-market") {
+        const session = await getSession(request, env);
+        if (!session) return json({ connected: false, error: "Please connect Zerodha again." }, 401, origin, allowedOrigin);
+        const markets = await getAutomaticMarketSnapshots(env, session.accessToken);
+        return json({ connected: true, mode: "read_only_automatic_analysis_inputs", fetchedAt: new Date().toISOString(), markets }, 200, origin, allowedOrigin);
       }
 
       if (request.method === "DELETE" && url.pathname === "/api/zerodha/session") {
@@ -347,6 +355,53 @@ async function getNiftyOptionSnapshot(env, accessToken) {
     : null;
   return { underlying: "NIFTY 50", spot, expiry, atmStrike: atm,
     fetchedAt: new Date().toISOString(), exchangeDataTimestamp, chain };
+}
+
+
+async function getAutomaticMarketSnapshots(env, accessToken) {
+  const [nifty, bank] = await Promise.all([
+    getUnderlyingSnapshot(env, accessToken, "NIFTY", "NSE:NIFTY 50"),
+    getUnderlyingSnapshot(env, accessToken, "BANKNIFTY", "NSE:NIFTY BANK")
+  ]);
+  return [nifty, bank];
+}
+
+async function getUnderlyingSnapshot(env, accessToken, prefix, quoteSymbol) {
+  const instrumentKey = "instrument-master:NFO:v2";
+  let rows;
+  const cached = await env.KITE_SESSIONS.get(instrumentKey);
+  if (cached) { try { rows = JSON.parse(cached); } catch { rows = null; } }
+  if (!rows) {
+    const response = await fetch(`${KITE_API}/instruments/NFO`, {
+      headers: { "X-Kite-Version": "3", "Authorization": `token ${env.KITE_API_KEY}:${accessToken}` }
+    });
+    if (!response.ok) throw new Error("Could not download NFO instrument list.");
+    const csv = await response.text(), lines = csv.trim().split(/\r?\n/), headers = lines.shift().split(",");
+    rows = lines.map(line => { const cols = line.split(","); const row = {}; headers.forEach((h,i)=>row[h]=cols[i]||""); return row; })
+      .filter(r => r.segment === "NFO-OPT" && r.exchange === "NFO" && (r.instrument_type === "CE" || r.instrument_type === "PE"));
+    await env.KITE_SESSIONS.put(instrumentKey, JSON.stringify(rows), {expirationTtl:86400});
+  }
+  const today = new Date().toISOString().slice(0,10);
+  const relevant = rows.filter(r => String(r.tradingsymbol||"").startsWith(prefix));
+  const expiries = [...new Set(relevant.map(r=>r.expiry).filter(e=>e>=today))].sort();
+  if (!expiries.length) throw new Error(`No unexpired ${prefix} options found.`);
+  const expiry = expiries[0];
+  const spotResult = await kiteGet(`/quote?i=${encodeURIComponent(quoteSymbol)}`, env, accessToken);
+  const spotQuote = spotResult.data?.[quoteSymbol] || {};
+  const spot = Number(spotQuote.last_price);
+  if (!Number.isFinite(spot)) throw new Error(`${quoteSymbol} spot quote unavailable.`);
+  const strikeValues = [...new Set(relevant.filter(r=>r.expiry===expiry).map(r=>Number(r.strike)).filter(Number.isFinite))].sort((a,b)=>a-b);
+  const atm = strikeValues.reduce((best,v)=>Math.abs(v-spot)<Math.abs(best-spot)?v:best,strikeValues[0]);
+  const chosen = relevant.filter(r=>r.expiry===expiry && Math.abs(Number(r.strike)-atm)<=500);
+  const params = new URLSearchParams(); chosen.forEach(r=>params.append("i",`NFO:${r.tradingsymbol}`));
+  const quoteResult = await kiteGet(`/quote?${params.toString()}`, env, accessToken);
+  const chain = chosen.map(r=>{
+    const q=quoteResult.data?.[`NFO:${r.tradingsymbol}`]||{};
+    return {strike:Number(r.strike),type:r.instrument_type,ltp:q.last_price??null,oi:q.oi??q.open_interest??null,
+      exchangeTimestamp:firstValidKiteTimestamp(q.timestamp,q.last_trade_time)};
+  }).sort((a,b)=>a.strike-b.strike || a.type.localeCompare(b.type));
+  const stamp = firstValidKiteTimestamp(spotQuote.timestamp,spotQuote.last_trade_time);
+  return {symbol:prefix,quoteSymbol,spot,expiry,atmStrike:atm,spotTimestamp:stamp,chain};
 }
 
 function requireConfig(env) {

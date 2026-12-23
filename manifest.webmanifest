@@ -1,6 +1,6 @@
 {
-  "name": "AI Options Assistant V9.7.3 - Paper Trading",
-  "short_name": "AI Options V9.7.3",
+  "name": "AI Trading Assistant V8 - Paper Trading",
+  "short_name": "AI Trading V8",
   "description": "Paper trading, performance analytics, daily reports and secure read-only broker connection setup.",
   "start_url": "./",
   "scope": "./",
@@ -10,14 +10,14 @@
   "theme_color": "#0b1526",
   "icons": [
     {
-      "src": "./icon-192.webp",
+      "src": "./icon-192.png",
       "sizes": "192x192",
-      "type": "image/webp"
+      "type": "image/png"
     },
     {
-      "src": "./icon-512.webp",
+      "src": "./icon-512.png",
       "sizes": "512x512",
-      "type": "image/webp"
+      "type": "image/png"
     }
   ]
 }
