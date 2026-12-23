@@ -16,7 +16,7 @@
 
 const APP_CONFIG = Object.freeze({
   application: "AI Options Assistant",
-  version: "10.4.0",
+  version: "10.4.1",
   broker: "Zerodha",
   markets: ["NIFTY 50", "NIFTY BANK"],
   liveMarketData: "quote_snapshots",
@@ -359,10 +359,16 @@ async function getNiftyOptionSnapshot(env, accessToken) {
 
 
 async function getAutomaticMarketSnapshots(env, accessToken) {
-  const [nifty, bank] = await Promise.all([
+  const [nifty, bank, niftyIndicators, bankIndicators] = await Promise.all([
     getUnderlyingSnapshot(env, accessToken, "NIFTY", "NSE:NIFTY 50"),
-    getUnderlyingSnapshot(env, accessToken, "BANKNIFTY", "NSE:NIFTY BANK")
+    getUnderlyingSnapshot(env, accessToken, "BANKNIFTY", "NSE:NIFTY BANK"),
+    getIndexIndicators(env, accessToken, "NIFTY 50"),
+    getIndexIndicators(env, accessToken, "NIFTY BANK")
   ]);
+  nifty.symbol = "NIFTY";
+  bank.symbol = "BANKNIFTY";
+  nifty.indicators = niftyIndicators;
+  bank.indicators = bankIndicators;
   return [nifty, bank];
 }
 
@@ -448,7 +454,7 @@ function calculateIndicators(candles) {
     ? intraday.reduce((sum, c) => sum + ((Number(c.high) + Number(c.low) + Number(c.close)) / 3) * Number(c.volume), 0) / volumeTotal
     : null;
   const last = candles[candles.length - 1];
-  const lastTime = last ? new Date(last.timestamp).getTime() : NaN;
+  const lastTime = last ? new Date(last.timestamp).getTime() + 5 * 60 * 1000 : NaN;
   const rawAgeSeconds = Number.isFinite(lastTime) ? Math.floor((Date.now() - lastTime) / 1000) : null;
   const ageSeconds = rawAgeSeconds != null && rawAgeSeconds >= -60 ? Math.max(0, rawAgeSeconds) : null;
   return { interval: "5minute", candleCount: candles.length, lastCandleAt: last?.timestamp || null,
@@ -473,7 +479,10 @@ async function getIndexIndicators(env, accessToken, symbol) {
   raw.map(row => ({ timestamp: normalizeKiteTimestamp(row[0]), open: Number(row[1]), high: Number(row[2]), low: Number(row[3]), close: Number(row[4]), volume: Number(row[5]) }))
     .filter(c => c.timestamp && [c.open,c.high,c.low,c.close,c.volume].every(Number.isFinite) && c.high >= c.low && c.volume >= 0)
     .forEach(c => candleMap.set(c.timestamp, c));
-  const candles = [...candleMap.values()].sort((a,b) => new Date(a.timestamp) - new Date(b.timestamp));
+  const nowMs = Date.now();
+  const candles = [...candleMap.values()]
+    .filter(c => new Date(c.timestamp).getTime() + 5 * 60 * 1000 <= nowMs)
+    .sort((a,b) => new Date(a.timestamp) - new Date(b.timestamp));
   return calculateIndicators(candles);
 }
 

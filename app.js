@@ -949,12 +949,12 @@
         #v104Panel small{opacity:.72} #v104Panel strong{overflow-wrap:anywhere}
         #v104Panel .a104-status{font-weight:700;margin:8px 0} #v104Panel button{padding:10px 14px;border:0;border-radius:9px;background:#2563eb;color:white;font-weight:650;cursor:pointer}
       </style>
-      <h2>AI Options Assistant · V10.4 Automatic Analysis</h2>
-      <p class="muted">NIFTY and BANK NIFTY · Kite read-only · 5-minute historical candles · automatic EMA 20 / RSI 14 / VWAP validation · paper-only decisions.</p>
+      <h2>AI Options Assistant · Automatic Market Analysis</h2>
+      <p class="muted">NIFTY and BANK NIFTY · Kite read-only · 5-minute candles · automatic EMA 20 / RSI 14 / VWAP analysis.</p>
       <div class="button-row"><button id="a104Refresh">Refresh both markets</button><span id="a104Updated" class="muted">Waiting for Kite session…</span></div>
       <div id="a104Status" class="a104-status" aria-live="polite">Connect Zerodha read-only to begin automatic analysis.</div>
       <div id="a104Markets" class="a104-grid"><div class="a104-card">NIFTY: waiting for market data.</div><div class="a104-card">BANK NIFTY: waiting for market data.</div></div>
-      <p class="muted">Decision rules are transparent and conservative, not predictive AI. Existing limits are enforced: ₹150 risk per trade, ₹500 daily loss, maximum 3 trades/day. VWAP is withheld when Kite candle volume is missing, zero or invalid. Stale/incomplete candles or quotes always produce NO TRADE. No orders are sent to Zerodha.</p>`;
+      <p class="muted">Transparent rule-based analysis, not predictive AI. VWAP is withheld when candle volume is missing, zero or invalid. Stale or incomplete candles and quotes always produce NO TRADE. This dashboard does not place orders.</p>`;
     host.parentElement.insertBefore(panel, host);
     $("a104Refresh").addEventListener("click", refreshAutomaticMarkets);
   }
@@ -979,22 +979,19 @@
     const ind = market.indicators || {};
     const candleAge = Number(ind.candleAgeSeconds);
     const session = isNseSessionWindow();
-    const riskGate = totalLoss() < DAILY_LIMIT && todaysTrades().length < MAX_TRADES;
-    const valid = session && riskGate && spotAge >= 0 && spotAge <= 180 && coverage >= .8 && stale === 0 &&
+    const valid = session && spotAge >= 0 && spotAge <= 180 && coverage >= .8 && stale === 0 &&
       ind.valid === true && Number.isFinite(candleAge) && candleAge <= 900 &&
       Number.isFinite(Number(ind.ema20)) && Number.isFinite(Number(ind.rsi14)) &&
       Number.isFinite(Number(ind.vwap)) && Number(ind.vwap) > 0 && Number.isFinite(Number(market.spot)) && pcr != null;
     const spot = Number(market.spot), ema = Number(ind.ema20), rsi = Number(ind.rsi14), vwap = Number(ind.vwap);
     let decision = "NO TRADE", reason = "Indicators or option-chain confirmation are mixed.";
     if (!session) reason = "NSE regular session is closed.";
-    else if (totalLoss() >= DAILY_LIMIT) reason = "Daily paper loss limit of ₹500 reached.";
-    else if (todaysTrades().length >= MAX_TRADES) reason = "Maximum 3 paper trades already recorded today.";
     else if (spotAge > 180 || !Number.isFinite(spotAge)) reason = "Underlying quote is stale or missing.";
     else if (coverage < .8 || stale > 0) reason = "Option-chain exchange timestamps are incomplete or stale.";
     else if (!ind.valid || candleAge > 900 || !Number.isFinite(candleAge)) reason = "5-minute candle history is insufficient or stale.";
     else if (!Number.isFinite(vwap) || vwap <= 0) reason = "VWAP unavailable: valid positive intraday candle volume is required.";
-    else if (spot > ema && spot > vwap && rsi >= 55 && rsi <= 70 && pcr >= 1.05) { decision = "CE BIAS · PAPER ONLY"; reason = "Price above EMA20 and VWAP, RSI in bullish momentum band, and displayed-chain PCR confirms."; }
-    else if (spot < ema && spot < vwap && rsi >= 30 && rsi <= 45 && pcr <= .95) { decision = "PE BIAS · PAPER ONLY"; reason = "Price below EMA20 and VWAP, RSI in bearish momentum band, and displayed-chain PCR confirms."; }
+    else if (spot > ema && spot > vwap && rsi >= 55 && rsi <= 70 && pcr >= 1.05) { decision = "CE BIAS"; reason = "Price above EMA20 and VWAP, RSI in bullish momentum band, and displayed-chain PCR confirms."; }
+    else if (spot < ema && spot < vwap && rsi >= 30 && rsi <= 45 && pcr <= .95) { decision = "PE BIAS"; reason = "Price below EMA20 and VWAP, RSI in bearish momentum band, and displayed-chain PCR confirms."; }
     else if (rsi > 70 || rsi < 30) reason = "RSI is outside the configured momentum band; avoid chasing an extreme.";
     return {decision,reason,pcr,coverage,stale,spotAge,valid,ind};
   }
