@@ -530,6 +530,9 @@
       const hasSessionBaseline = sessionWindow && Object.keys(previous).some(k => k !== "pcr");
       let totalCeOi = 0, totalPeOi = 0, totalCeVol = 0, totalPeVol = 0;
       let ceOiDeltaTotal = 0, peOiDeltaTotal = 0, ceDeltaCount = 0, peDeltaCount = 0;
+      // Keep one per-contract comparison record so the displayed ΔOI and buildup
+      // classifier always use the same baseline values.
+      const rowReadings = {};
       const next = {};
       const n = value => value == null || value === "" ? null : (Number.isFinite(Number(value)) ? Number(value) : null);
       const fmtInt = value => value == null ? "—" : Math.round(value).toLocaleString("en-IN");
@@ -581,6 +584,13 @@
         const cePrev = n(prev.CE), pePrev = n(prev.PE);
         const ceDelta = !hasSessionBaseline || ceOi == null || cePrev == null ? null : ceOi-cePrev;
         const peDelta = !hasSessionBaseline || peOi == null || pePrev == null ? null : peOi-pePrev;
+        const cePremiumBefore = n(prev.CEltp), pePremiumBefore = n(prev.PEltp);
+        rowReadings[key] = {
+          ceDelta, peDelta,
+          cePremiumBefore, pePremiumBefore,
+          cePremiumChange: ceLtp != null && cePremiumBefore != null ? ceLtp-cePremiumBefore : null,
+          pePremiumChange: peLtp != null && pePremiumBefore != null ? peLtp-pePremiumBefore : null
+        };
         if (ceOi != null) totalCeOi += ceOi;
         if (peOi != null) totalPeOi += peOi;
         if (ceVol != null) totalCeVol += ceVol;
@@ -616,8 +626,19 @@
         if (oiDelta < 0 && premiumNow < premiumBefore) return "Long unwinding (OI↓, premium↓)";
         return "Unclear";
       };
-      const ceClass = maxCe ? classify(n(maxCe.CE?.oi)-n(previous[String(maxCe.strike)]?.CE), n(maxCe.CE?.ltp), n(previous[String(maxCe.strike)]?.CEltp)) : "Unavailable";
-      const peClass = maxPe ? classify(n(maxPe.PE?.oi)-n(previous[String(maxPe.strike)]?.PE), n(maxPe.PE?.ltp), n(previous[String(maxPe.strike)]?.PEltp)) : "Unavailable";
+      // Classify from the same per-contract ΔOI values shown in the table.
+      // Also expose premium movement so the result can be independently checked.
+      const ceReading = maxCe ? rowReadings[String(maxCe.strike)] : null;
+      const peReading = maxPe ? rowReadings[String(maxPe.strike)] : null;
+      const ceClass = ceReading ? classify(ceReading.ceDelta, n(maxCe.CE?.ltp), ceReading.cePremiumBefore) : "Unavailable";
+      const peClass = peReading ? classify(peReading.peDelta, n(maxPe.PE?.ltp), peReading.pePremiumBefore) : "Unavailable";
+      const signedPremium = value => value == null ? "unavailable" : (value > 0 ? "+" : "") + value.toFixed(2);
+      const ceDiagnostic = maxCe && ceReading
+        ? `CE ${maxCe.strike}: ΔOI ${fmtDelta(ceReading.ceDelta)}, premium change ${signedPremium(ceReading.cePremiumChange)}`
+        : "CE diagnostic unavailable";
+      const peDiagnostic = maxPe && peReading
+        ? `PE ${maxPe.strike}: ΔOI ${fmtDelta(peReading.peDelta)}, premium change ${signedPremium(peReading.pePremiumChange)}`
+        : "PE diagnostic unavailable";
       const dailyOi = "Exchange-reported daily Change in OI: unavailable from this quote response";
       latestOptionSnapshot = { received: true, fresh, changed, fetchedAt: data.fetchedAt, sessionWindow, exchangeStatus, exchangeAgeMs };
       updateMarket();
@@ -639,7 +660,7 @@
         (!changed ? "Signal gate: BLOCKED — no material change from previous snapshot" :
         "Signal gate: quote snapshot changed; other confirmations still required"))))));
       if ($("optionChainMetrics")) $("optionChainMetrics").innerHTML =
-        `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Volume: DISABLED — raw Kite volume values require validation<br>Potential resistance OI concentration: ${ceWall} · Potential support OI concentration: ${peWall}<br>Largest CE OI strike read: ${ceClass}<br>Largest PE OI strike read: ${peClass}<br>${oiRead}<br>${dailyOi}<br>API response: ${fresh ? "recent" : "stale / invalid"} · ${ageText}<br>Aggregate exchange timestamp: ${exchangeAgeText}<br>${quoteQualityRead}<br>${quoteAgeRead}<br>Quote quality status: ${exchangeStatus}<br>Snapshot activity: ${changed ? "Changed" : "Unchanged / baseline only"}<br>OI comparison: ${!sessionWindow ? "Overnight comparison suppressed" : (!hasSessionBaseline ? "First snapshot today — baseline initialized" : "Same-session baseline")}<br><strong>${activityRead}</strong><br><small>OI concentrations are not guaranteed support/resistance. Build-up labels compare OI and premium across refreshes only; they are not exchange-reported daily classifications.</small>`;
+        `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Volume: DISABLED — raw Kite volume values require validation<br>Potential resistance OI concentration: ${ceWall} · Potential support OI concentration: ${peWall}<br>Largest CE OI strike read: ${ceClass}<br>${ceDiagnostic}<br>Largest PE OI strike read: ${peClass}<br>${peDiagnostic}<br>${oiRead}<br>${dailyOi}<br>API response: ${fresh ? "recent" : "stale / invalid"} · ${ageText}<br>Aggregate exchange timestamp: ${exchangeAgeText}<br>${quoteQualityRead}<br>${quoteAgeRead}<br>Quote quality status: ${exchangeStatus}<br>Snapshot activity: ${changed ? "Changed" : "Unchanged / baseline only"}<br>OI comparison: ${!sessionWindow ? "Overnight comparison suppressed" : (!hasSessionBaseline ? "First snapshot today — baseline initialized" : "Same-session baseline")}<br><strong>${activityRead}</strong><br><small>OI concentrations are not guaranteed support/resistance. Build-up labels compare OI and premium across refreshes only; they are not exchange-reported daily classifications.</small>`;
       next.pcr = pcr;
       if (sessionWindow) localStorage.setItem(baselineKey, JSON.stringify(next));
       $("optionChainStatus").textContent = "Kite quote snapshot received at " + new Date(data.fetchedAt).toLocaleTimeString("en-IN") +
