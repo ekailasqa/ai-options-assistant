@@ -16,7 +16,7 @@
 
 const APP_CONFIG = Object.freeze({
   application: "AI Options Assistant",
-  version: "10.3.0",
+  version: "10.4.0",
   broker: "Zerodha",
   markets: ["NIFTY 50", "NIFTY BANK"],
   liveMarketData: "quote_snapshots",
@@ -364,6 +364,117 @@ async function getAutomaticMarketSnapshots(env, accessToken) {
     getUnderlyingSnapshot(env, accessToken, "BANKNIFTY", "NSE:NIFTY BANK")
   ]);
   return [nifty, bank];
+}
+
+// Resolve the NSE index instrument token from Kite's instrument master; never guess tokens.
+async function getIndexInstrumentToken(env, accessToken, symbol) {
+  const key = "instrument-master:NSE:indices:v1";
+  let rows;
+  const cached = await env.KITE_SESSIONS.get(key);
+  if (cached) { try { rows = JSON.parse(cached); } catch { rows = null; } }
+  if (!rows) {
+    const response = await fetch(`${KITE_API}/instruments/NSE`, {
+      headers: { "X-Kite-Version": "3", "Authorization": `token ${env.KITE_API_KEY}:${accessToken}` }
+    });
+    if (!response.ok) throw new Error("Could not download NSE instrument master for index candles.");
+    const csv = await response.text();
+    rows = parseKiteCsv(csv).filter(r => r.segment === "INDICES");
+    await env.KITE_SESSIONS.put(key, JSON.stringify(rows), { expirationTtl: 86400 });
+  }
+  const found = rows.find(r => r.tradingsymbol === symbol && r.segment === "INDICES");
+  const token = Number(found?.instrument_token);
+  if (!Number.isSafeInteger(token) || token <= 0) throw new Error(`Kite index instrument token not found for ${symbol}.`);
+  return token;
+}
+
+// Kite CSV fields can contain quoted commas; use a small RFC-4180-compatible row parser.
+function parseKiteCsv(csv) {
+  const lines = String(csv || "").trim().split(/\r?\n/);
+  if (!lines.length || !lines[0]) return [];
+  const parseRow = line => {
+    const out = []; let value = "", quoted = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (quoted && line[i + 1] === '"') { value += '"'; i++; }
+        else quoted = !quoted;
+      } else if (ch === "," && !quoted) { out.push(value); value = ""; }
+      else value += ch;
+    }
+    out.push(value); return out;
+  };
+  const headers = parseRow(lines.shift());
+  return lines.filter(Boolean).map(line => {
+    const cols = parseRow(line), row = {};
+    headers.forEach((h, i) => row[h] = cols[i] ?? "");
+    return row;
+  });
+}
+
+function calcEma(values, period) {
+  if (values.length < period) return null;
+  const k = 2 / (period + 1);
+  let ema = values.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  for (const value of values.slice(period)) ema = value * k + ema * (1 - k);
+  return ema;
+}
+
+function calcRsi(values, period = 14) {
+  if (values.length <= period) return null;
+  let gains = 0, losses = 0;
+  for (let i = 1; i <= period; i++) {
+    const change = values[i] - values[i - 1];
+    if (change > 0) gains += change; else losses -= change;
+  }
+  let avgGain = gains / period, avgLoss = losses / period;
+  for (let i = period + 1; i < values.length; i++) {
+    const change = values[i] - values[i - 1];
+    avgGain = (avgGain * (period - 1) + Math.max(change, 0)) / period;
+    avgLoss = (avgLoss * (period - 1) + Math.max(-change, 0)) / period;
+  }
+  if (avgLoss === 0) return avgGain === 0 ? 50 : 100;
+  return 100 - 100 / (1 + avgGain / avgLoss);
+}
+
+function calculateIndicators(candles) {
+  const closes = candles.map(c => Number(c.close));
+  const ema20 = calcEma(closes, 20);
+  const rsi14 = calcRsi(closes, 14);
+  const todayIst = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const intraday = candles.filter(c => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(c.timestamp)) === todayIst);
+  const volumeValid = intraday.length > 0 && intraday.every(c => Number.isFinite(Number(c.volume)) && Number(c.volume) >= 0);
+  const volumeTotal = volumeValid ? intraday.reduce((sum, c) => sum + Number(c.volume), 0) : 0;
+  const vwap = volumeValid && volumeTotal > 0
+    ? intraday.reduce((sum, c) => sum + ((Number(c.high) + Number(c.low) + Number(c.close)) / 3) * Number(c.volume), 0) / volumeTotal
+    : null;
+  const last = candles[candles.length - 1];
+  const lastTime = last ? new Date(last.timestamp).getTime() : NaN;
+  const rawAgeSeconds = Number.isFinite(lastTime) ? Math.floor((Date.now() - lastTime) / 1000) : null;
+  const ageSeconds = rawAgeSeconds != null && rawAgeSeconds >= -60 ? Math.max(0, rawAgeSeconds) : null;
+  return { interval: "5minute", candleCount: candles.length, lastCandleAt: last?.timestamp || null,
+    candleAgeSeconds: ageSeconds, ema20, rsi14, vwap, vwapStatus: vwap == null ? "UNAVAILABLE_VALID_VOLUME_REQUIRED" : "AVAILABLE",
+    close: last?.close ?? null, valid: candles.length >= 30 && Number.isFinite(ema20) && Number.isFinite(rsi14) && ageSeconds != null && ageSeconds <= 900 };
+}
+
+async function getIndexIndicators(env, accessToken, symbol) {
+  const token = await getIndexInstrumentToken(env, accessToken, symbol);
+  const now = new Date();
+  const from = new Date(now.getTime() - 7 * 86400000);
+  const stamp = d => {
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(d);
+    const p = Object.fromEntries(parts.map(x => [x.type, x.value]));
+    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+  };
+  const query = new URLSearchParams({ from: stamp(from), to: stamp(now), oi: "0" });
+  const result = await kiteGet(`/instruments/historical/${token}/5minute?${query.toString()}`, env, accessToken);
+  const raw = result.data?.candles;
+  if (!Array.isArray(raw)) throw new Error(`Kite returned no 5-minute candles for ${symbol}.`);
+  const candleMap = new Map();
+  raw.map(row => ({ timestamp: normalizeKiteTimestamp(row[0]), open: Number(row[1]), high: Number(row[2]), low: Number(row[3]), close: Number(row[4]), volume: Number(row[5]) }))
+    .filter(c => c.timestamp && [c.open,c.high,c.low,c.close,c.volume].every(Number.isFinite) && c.high >= c.low && c.volume >= 0)
+    .forEach(c => candleMap.set(c.timestamp, c));
+  const candles = [...candleMap.values()].sort((a,b) => new Date(a.timestamp) - new Date(b.timestamp));
+  return calculateIndicators(candles);
 }
 
 async function getUnderlyingSnapshot(env, accessToken, prefix, quoteSymbol) {

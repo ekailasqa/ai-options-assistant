@@ -928,6 +928,117 @@
     setInterval(v10UpdateStatus, 15000);
   }
 
+
+  // V10.4: automatic NIFTY + BANK NIFTY 5-minute indicator dashboard.
+  // The Worker retrieves Kite historical candles; all decisions remain paper-only.
+  let autoRefreshBusy = false;
+  let autoLastPayload = null;
+  function autoPanel() {
+    if ($("v104Panel")) return;
+    const host = $("zerodhaPanel") || $("v10Panel")?.parentElement || document.querySelector("main") || document.body;
+    const panel = document.createElement("section");
+    panel.id = "v104Panel";
+    panel.className = "panel";
+    panel.innerHTML = `
+      <style>
+        #v104Panel{margin:18px 0;padding:18px;border:1px solid var(--border,#334155);border-radius:16px;background:var(--card,#101827);color:var(--text,#e5e7eb)}
+        #v104Panel .a104-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin:12px 0}
+        #v104Panel .a104-card{padding:14px;border:1px solid var(--border,#334155);border-radius:12px;background:rgba(127,127,127,.08)}
+        #v104Panel .a104-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px}
+        #v104Panel .a104-kpi{padding:8px;border-radius:8px;background:rgba(127,127,127,.1);min-width:0}
+        #v104Panel small{opacity:.72} #v104Panel strong{overflow-wrap:anywhere}
+        #v104Panel .a104-status{font-weight:700;margin:8px 0} #v104Panel button{padding:10px 14px;border:0;border-radius:9px;background:#2563eb;color:white;font-weight:650;cursor:pointer}
+      </style>
+      <h2>AI Options Assistant · V10.4 Automatic Analysis</h2>
+      <p class="muted">NIFTY and BANK NIFTY · Kite read-only · 5-minute historical candles · automatic EMA 20 / RSI 14 / VWAP validation · paper-only decisions.</p>
+      <div class="button-row"><button id="a104Refresh">Refresh both markets</button><span id="a104Updated" class="muted">Waiting for Kite session…</span></div>
+      <div id="a104Status" class="a104-status" aria-live="polite">Connect Zerodha read-only to begin automatic analysis.</div>
+      <div id="a104Markets" class="a104-grid"><div class="a104-card">NIFTY: waiting for market data.</div><div class="a104-card">BANK NIFTY: waiting for market data.</div></div>
+      <p class="muted">Decision rules are transparent and conservative, not predictive AI. Existing limits are enforced: ₹150 risk per trade, ₹500 daily loss, maximum 3 trades/day. VWAP is withheld when Kite candle volume is missing, zero or invalid. Stale/incomplete candles or quotes always produce NO TRADE. No orders are sent to Zerodha.</p>`;
+    host.parentElement.insertBefore(panel, host);
+    $("a104Refresh").addEventListener("click", refreshAutomaticMarkets);
+  }
+
+  function a104Format(value, digits = 2) {
+    if (value == null || value === "" || !Number.isFinite(Number(value))) return "Unavailable";
+    return Number(value).toLocaleString("en-IN", {minimumFractionDigits:digits,maximumFractionDigits:digits});
+  }
+  function a104Age(timestamp) {
+    const t = Date.parse(timestamp || "");
+    return Number.isFinite(t) ? Math.floor((Date.now()-t)/1000) : Infinity;
+  }
+  function a104AnalyseMarket(market) {
+    const chain = Array.isArray(market.chain) ? market.chain : [];
+    const ceOi = chain.filter(x=>x.type==="CE").reduce((s,x)=>s+(Number(x.oi)||0),0);
+    const peOi = chain.filter(x=>x.type==="PE").reduce((s,x)=>s+(Number(x.oi)||0),0);
+    const pcr = ceOi > 0 ? peOi/ceOi : null;
+    const times = chain.map(x=>a104Age(x.exchangeTimestamp)).filter(x=>Number.isFinite(x) && x>=0);
+    const coverage = chain.length ? times.length/chain.length : 0;
+    const stale = times.filter(x=>x>180).length;
+    const spotAge = a104Age(market.spotTimestamp);
+    const ind = market.indicators || {};
+    const candleAge = Number(ind.candleAgeSeconds);
+    const session = isNseSessionWindow();
+    const riskGate = totalLoss() < DAILY_LIMIT && todaysTrades().length < MAX_TRADES;
+    const valid = session && riskGate && spotAge >= 0 && spotAge <= 180 && coverage >= .8 && stale === 0 &&
+      ind.valid === true && Number.isFinite(candleAge) && candleAge <= 900 &&
+      Number.isFinite(Number(ind.ema20)) && Number.isFinite(Number(ind.rsi14)) &&
+      Number.isFinite(Number(ind.vwap)) && Number(ind.vwap) > 0 && Number.isFinite(Number(market.spot)) && pcr != null;
+    const spot = Number(market.spot), ema = Number(ind.ema20), rsi = Number(ind.rsi14), vwap = Number(ind.vwap);
+    let decision = "NO TRADE", reason = "Indicators or option-chain confirmation are mixed.";
+    if (!session) reason = "NSE regular session is closed.";
+    else if (totalLoss() >= DAILY_LIMIT) reason = "Daily paper loss limit of ₹500 reached.";
+    else if (todaysTrades().length >= MAX_TRADES) reason = "Maximum 3 paper trades already recorded today.";
+    else if (spotAge > 180 || !Number.isFinite(spotAge)) reason = "Underlying quote is stale or missing.";
+    else if (coverage < .8 || stale > 0) reason = "Option-chain exchange timestamps are incomplete or stale.";
+    else if (!ind.valid || candleAge > 900 || !Number.isFinite(candleAge)) reason = "5-minute candle history is insufficient or stale.";
+    else if (!Number.isFinite(vwap) || vwap <= 0) reason = "VWAP unavailable: valid positive intraday candle volume is required.";
+    else if (spot > ema && spot > vwap && rsi >= 55 && rsi <= 70 && pcr >= 1.05) { decision = "CE BIAS · PAPER ONLY"; reason = "Price above EMA20 and VWAP, RSI in bullish momentum band, and displayed-chain PCR confirms."; }
+    else if (spot < ema && spot < vwap && rsi >= 30 && rsi <= 45 && pcr <= .95) { decision = "PE BIAS · PAPER ONLY"; reason = "Price below EMA20 and VWAP, RSI in bearish momentum band, and displayed-chain PCR confirms."; }
+    else if (rsi > 70 || rsi < 30) reason = "RSI is outside the configured momentum band; avoid chasing an extreme.";
+    return {decision,reason,pcr,coverage,stale,spotAge,valid,ind};
+  }
+  function renderAutomaticMarkets(payload) {
+    const markets = Array.isArray(payload.markets) ? payload.markets : [];
+    const cards = markets.map(m => {
+      const a = a104AnalyseMarket(m), i = a.ind;
+      const title = m.symbol === "BANKNIFTY" ? "BANK NIFTY" : "NIFTY";
+      return `<article class="a104-card"><h3>${title}</h3><div class="a104-status">${a.decision}</div><div class="a104-kpis">
+        <div class="a104-kpi"><small>Spot</small><strong>₹${a104Format(m.spot)}</strong></div>
+        <div class="a104-kpi"><small>Expiry / ATM</small><strong>${escapeHtml(m.expiry||"—")} / ${escapeHtml(String(m.atmStrike??"—"))}</strong></div>
+        <div class="a104-kpi"><small>EMA 20 · 5m</small><strong>${a104Format(i.ema20)}</strong></div>
+        <div class="a104-kpi"><small>RSI 14 · 5m</small><strong>${a104Format(i.rsi14)}</strong></div>
+        <div class="a104-kpi"><small>VWAP · intraday</small><strong>${a104Format(i.vwap)}</strong></div>
+        <div class="a104-kpi"><small>Option-chain PCR</small><strong>${a.pcr==null?"Unavailable":a.pcr.toFixed(2)}</strong></div>
+        <div class="a104-kpi"><small>5m candle count</small><strong>${Number(i.candleCount)||0}</strong></div>
+        <div class="a104-kpi"><small>Quote / candle age</small><strong>${Number.isFinite(a.spotAge)?a.spotAge+"s":"—"} / ${Number.isFinite(Number(i.candleAgeSeconds))?i.candleAgeSeconds+"s":"—"}</strong></div>
+      </div><p class="muted">${escapeHtml(a.reason)}</p><small>Option quote timestamp coverage: ${(a.coverage*100).toFixed(0)}% · stale contracts: ${a.stale} · VWAP: ${escapeHtml(i.vwapStatus||"unknown")}</small></article>`;
+    }).join("");
+    $("a104Markets").innerHTML = cards || "No market snapshots returned.";
+    const safe = markets.length === 2 && markets.every(m=>a104AnalyseMarket(m).valid);
+    $("a104Status").textContent = safe ? "Market-data quality checks passed. Review each instrument's independent decision." : "DATA GATE: one or both markets may be blocked. Read the reason shown on each card.";
+    $("a104Updated").textContent = "Worker snapshot: " + (payload.fetchedAt ? new Date(payload.fetchedAt).toLocaleTimeString("en-IN") : "unknown");
+  }
+  async function refreshAutomaticMarkets() {
+    if (autoRefreshBusy) return;
+    const settings = readKiteSettings();
+    const sessionId = sessionStorage.getItem("aiOptionsKiteSessionV8") || "";
+    if (!sessionId) { $("a104Status").textContent = "Connect Zerodha read-only first. No API secret or access token is needed in the browser."; return; }
+    autoRefreshBusy = true; $("a104Status").textContent = "Fetching NIFTY + BANK NIFTY spot, option quotes and 5-minute candles…";
+    try {
+      const response = await fetch(settings.backend + "/api/zerodha/auto-market", {method:"GET",credentials:"omit",cache:"no-store",headers:{Accept:"application/json",Authorization:"Bearer "+sessionId}});
+      const data = await readBackendJson(response,"/api/zerodha/auto-market");
+      autoLastPayload = data; renderAutomaticMarkets(data);
+    } catch (error) {
+      $("a104Status").textContent = "Automatic analysis unavailable: " + error.message + ". Decision remains NO TRADE.";
+    } finally { autoRefreshBusy = false; }
+  }
+  function initV104() {
+    autoPanel();
+    if (sessionStorage.getItem("aiOptionsKiteSessionV8")) refreshAutomaticMarkets();
+    setInterval(() => { if (sessionStorage.getItem("aiOptionsKiteSessionV8") && isNseSessionWindow()) refreshAutomaticMarkets(); }, 60000);
+  }
+
   // V9: transparent, deterministic confluence scoring. External-source readings are user-entered.
   function analyseV9() {
     const ids = ["v9Oi", "v9Trend", "v9Rsi", "v9Gift", "v9Chain"];
@@ -967,6 +1078,7 @@
   render();
   initV9();
   initV10();
+  initV104();
   updateMarket();
   renderImages();
   initKite();
