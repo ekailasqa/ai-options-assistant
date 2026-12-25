@@ -66,3 +66,14 @@ This ZIP contains the frontend and Cloudflare Worker source. Deploy the frontend
 - Premium confirmation is restricted to consecutive, fresh snapshots from the same NSE session date. Overnight, stale, and out-of-session baselines are discarded.
 - Outside the NSE regular session, the app labels data as reference-only and blocks intraday decisions. Exchange holidays are additionally protected by quote/candle freshness gates; the app does not claim a live exchange calendar feed.
 - Existing strategy thresholds and read-only Kite integration are unchanged.
+
+
+## V10.5.4 — consolidated timestamp and PCR diagnostics
+
+- Uses one conservative quote-age value per automatic market snapshot: the oldest valid timestamp across the underlying and returned option contracts.
+- Reports option timestamp coverage and timestamp spread; inconsistent or stale quote timestamps block signals.
+- Derives completed-candle age from the explicit `lastCandleCompletedAt` timestamp returned by the Worker, rather than trusting a separately calculated age field.
+- Blocks signals when the completed candle is missing, stale, future-dated, or inconsistent with the underlying quote timestamp.
+- Labels PCR by calculation scope: NIFTY displayed-chain PCR versus each automatic market's returned option-chain PCR.
+- Backend response age remains separate from exchange quote age.
+- No change to the entry strategy, Kite read-only access, secrets, KV binding, or environment variables.

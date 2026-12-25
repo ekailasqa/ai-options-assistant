@@ -1,5 +1,5 @@
 /**
- * AI Trading Assistant — Cloudflare Worker
+ * AI Trading Assistant V10.5.4 — Cloudflare Worker
  * Zerodha Kite Connect: READ-ONLY endpoints only.
  *
  * Required Worker settings:
@@ -466,6 +466,8 @@ function calculateIndicators(candles) {
   const previousEma20 = closes.length > 20 ? calcEma(closes.slice(0, -1), 20) : null;
   const recentCandles = candles.slice(-12).map(c => ({ timestamp: c.timestamp, open: c.open, high: c.high, low: c.low, close: c.close }));
   return { interval: "5minute", candleCount: candles.length, lastCandleAt: last?.timestamp || null,
+    lastCandleCompletedAt: Number.isFinite(lastTime) ? new Date(lastTime).toISOString() : null,
+    candleTimestampSource: "Kite historical 5minute candle timestamp + 5 minutes (completed bar)",
     candleAgeSeconds: ageSeconds, ema20, previousEma20, rsi14, vwap, vwapStatus: vwap == null ? "UNAVAILABLE_VALID_VOLUME_REQUIRED" : "AVAILABLE",
     close: last?.close ?? null, recentCandles,
     valid: candles.length >= 30 && Number.isFinite(ema20) && Number.isFinite(rsi14) && ageSeconds != null && ageSeconds <= 900 };
@@ -566,7 +568,14 @@ async function getUnderlyingSnapshot(env, accessToken, prefix, quoteSymbol) {
       exchangeTimestamp:firstValidKiteTimestamp(q.timestamp,q.last_trade_time)};
   }).sort((a,b)=>a.strike-b.strike || a.type.localeCompare(b.type));
   const stamp = firstValidKiteTimestamp(spotQuote.timestamp,spotQuote.last_trade_time);
-  return {symbol:prefix,quoteSymbol,spot,expiry,atmStrike:atm,spotTimestamp:stamp,chain};
+  const exchangeTimes = [stamp, ...chain.map(q => q.exchangeTimestamp)]
+    .map(value => value ? new Date(value).getTime() : NaN)
+    .filter(value => Number.isFinite(value));
+  // Keep the market-specific conservative timestamp explicit; do not confuse it with fetchedAt.
+  const exchangeDataTimestamp = exchangeTimes.length
+    ? new Date(Math.min(...exchangeTimes)).toISOString()
+    : null;
+  return {symbol:prefix,quoteSymbol,spot,expiry,atmStrike:atm,spotTimestamp:stamp,exchangeDataTimestamp,chain};
 }
 
 function requireConfig(env) {

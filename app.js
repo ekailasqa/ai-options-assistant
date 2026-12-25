@@ -651,7 +651,7 @@
         (!changed ? "Signal gate: BLOCKED — no material change from previous snapshot" :
         "Signal gate: quote snapshot changed; other confirmations still required"))))));
       if ($("optionChainMetrics")) $("optionChainMetrics").innerHTML =
-        `<strong>Displayed-chain analytics</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Volume: DISABLED — raw Kite volume values require validation<br>Potential resistance OI concentration: ${ceWall} · Potential support OI concentration: ${peWall}<br>Largest CE OI strike read: ${ceClass}<br>${ceDiagnostic}<br>Largest PE OI strike read: ${peClass}<br>${peDiagnostic}<br>${oiRead}<br>${dailyOi}<br>API response: ${fresh ? "recent" : "stale / invalid"} · ${ageText}<br>Aggregate exchange timestamp: ${exchangeAgeText}<br>${quoteQualityRead}<br>${quoteAgeRead}<br>Quote quality status: ${exchangeStatus}<br>Snapshot activity: ${changed ? "Changed" : "Unchanged / baseline only"}<br>OI comparison: ${!sessionWindow ? "Overnight comparison suppressed" : (!hasSessionBaseline ? "First snapshot today — baseline initialized" : "Same-session baseline")}<br><strong>${activityRead}</strong><br><small>OI concentrations are not guaranteed support/resistance. Build-up labels compare OI and premium across refreshes only; they are not exchange-reported daily classifications.</small>`;
+        `<strong>NIFTY displayed-chain analytics (only strikes shown below)</strong><br>${pcrRead}<br>Total CE OI: ${fmtInt(totalCeOi)} · Total PE OI: ${fmtInt(totalPeOi)}<br>Volume: DISABLED — raw Kite volume values require validation<br>Potential resistance OI concentration: ${ceWall} · Potential support OI concentration: ${peWall}<br>Largest CE OI strike read: ${ceClass}<br>${ceDiagnostic}<br>Largest PE OI strike read: ${peClass}<br>${peDiagnostic}<br>${oiRead}<br>${dailyOi}<br>API response: ${fresh ? "recent" : "stale / invalid"} · ${ageText}<br>Oldest NIFTY displayed-chain exchange timestamp (conservative aggregate): ${exchangeAgeText}<br>${quoteQualityRead}<br>${quoteAgeRead}<br>Quote quality status: ${exchangeStatus}<br>Snapshot activity: ${changed ? "Changed" : "Unchanged / baseline only"}<br>OI comparison: ${!sessionWindow ? "Overnight comparison suppressed" : (!hasSessionBaseline ? "First snapshot today — baseline initialized" : "Same-session baseline")}<br><strong>${activityRead}</strong><br><small>OI concentrations are not guaranteed support/resistance. Build-up labels compare OI and premium across refreshes only; they are not exchange-reported daily classifications.</small>`;
       next.pcr = pcr;
       if (sessionWindow) localStorage.setItem(baselineKey, JSON.stringify(next));
       $("optionChainStatus").textContent = "Kite quote snapshot received at " + new Date(data.fetchedAt).toLocaleTimeString("en-IN") +
@@ -1048,20 +1048,31 @@
     const ceOi = chain.filter(x=>x.type==="CE").reduce((s,x)=>s+(Number(x.oi)||0),0);
     const peOi = chain.filter(x=>x.type==="PE").reduce((s,x)=>s+(Number(x.oi)||0),0);
     const pcr = ceOi > 0 ? peOi/ceOi : null;
-    const times = chain.map(x=>a104Age(x.exchangeTimestamp)).filter(x=>Number.isFinite(x) && x>=0);
-    const coverage = chain.length ? times.length/chain.length : 0;
-    const stale = times.filter(x=>x>180).length;
-    const spotAge = a104Age(market.spotTimestamp);
+    const quoteTimes = chain.map(x=>a104ParseTimestamp(x.exchangeTimestamp)).filter(Number.isFinite);
+    const quoteAges = quoteTimes.map(t => Math.floor((Date.now()-t)/1000));
+    const spotTimestampMs = a104ParseTimestamp(market.spotTimestamp);
+    const spotAge = Number.isFinite(spotTimestampMs) ? Math.floor((Date.now()-spotTimestampMs)/1000) : Infinity;
     const workerAge = a104Age(market.fetchedAt);
+    const coverage = chain.length ? quoteTimes.length/chain.length : 0;
+    const stale = quoteAges.filter(x=>x<0 || x>180).length;
+    // Conservative market quote age uses the oldest valid timestamp across spot and returned option contracts.
+    const marketQuoteAge = Math.max(spotAge, ...(quoteAges.length ? quoteAges : [Infinity]));
+    const quoteTimestampSpread = quoteTimes.length > 1 ? (Math.max(...quoteTimes)-Math.min(...quoteTimes))/1000 : 0;
     const ind = market.indicators || {};
-    const candleAge = Number(ind.candleAgeSeconds);
+    const candleTimestampMs = a104ParseTimestamp(ind.lastCandleCompletedAt);
+    const candleAge = Number.isFinite(candleTimestampMs) ? Math.floor((Date.now()-candleTimestampMs)/1000) : Infinity;
+    const candleSpotGap = Number.isFinite(candleTimestampMs) && Number.isFinite(spotTimestampMs)
+      ? Math.floor((spotTimestampMs-candleTimestampMs)/1000) : Infinity;
+    const candleTimestampValid = Number.isFinite(candleTimestampMs) && candleAge >= 0 && candleSpotGap >= -60;
     const session = isNseSessionWindow();
     const spot = Number(market.spot), ema = Number(ind.ema20), previousEma = Number(ind.previousEma20), rsi = Number(ind.rsi14);
     const candle = a104CandleSignal(market, ema);
     const cePremium = a104PremiumChange(market, previousMarket, "CE");
     const pePremium = a104PremiumChange(market, previousMarket, "PE");
-    const baseValid = session && workerAge >= 0 && workerAge <= 180 && spotAge >= 0 && spotAge <= 180 && coverage >= .8 && stale === 0 &&
-      ind.valid === true && Number.isFinite(candleAge) && candleAge >= 0 && candleAge <= 600 &&
+    const baseValid = session && workerAge >= 0 && workerAge <= 180 && spotAge >= 0 && spotAge <= 180 &&
+      coverage >= .8 && stale === 0 && marketQuoteAge >= 0 && marketQuoteAge <= 180 &&
+      quoteTimestampSpread <= 180 && candleTimestampValid && candleAge <= 600 && candleSpotGap <= 900 &&
+      ind.valid === true &&
       Number.isFinite(ema) && Number.isFinite(previousEma) && Number.isFinite(rsi) &&
       Number.isFinite(spot) && pcr != null && candle.side !== "NONE";
     const emaRising = ema > previousEma;
@@ -1076,9 +1087,10 @@
     if (!session) reason = "NSE regular session is closed.";
     else if (workerAge < 0 || workerAge > 180 || !Number.isFinite(workerAge)) reason = "Backend response timestamp is invalid or stale; backend refresh time is not exchange quote time.";
     else if (spotAge < 0 || spotAge > 180 || !Number.isFinite(spotAge)) reason = "Underlying exchange quote timestamp is invalid, missing or stale.";
-    else if (coverage < .8 || stale > 0) reason = "Option-chain exchange timestamps are incomplete, future-dated or stale.";
+    else if (coverage < .8 || stale > 0 || marketQuoteAge > 180 || quoteTimestampSpread > 180) reason = "Market quote timestamps are incomplete, inconsistent or stale; quote age uses the oldest spot/option timestamp in this market snapshot.";
     else if (ind.error) reason = "Historical candle request failed: " + String(ind.error).slice(0, 180);
-    else if (!ind.valid || candleAge > 600 || !Number.isFinite(candleAge)) reason = "Completed 5-minute candle is stale or indicator history is insufficient.";
+    else if (!candleTimestampValid || candleAge > 600 || candleSpotGap > 900) reason = "Completed 5-minute candle timestamp is missing, stale or inconsistent with the underlying quote.";
+    else if (!ind.valid) reason = "Indicator history is insufficient.";
     else if (ceConfirmed) { decision = "CE BIAS"; reason = `${candle.setup === "PULLBACK" ? "EMA20 pullback reversal" : "5-candle breakout"} confirmed with price above rising EMA20, RSI bullish and same-strike ATM CE premium rising at least 0.3%.`; }
     else if (peConfirmed) { decision = "PE BIAS"; reason = `${candle.setup === "PULLBACK" ? "EMA20 pullback rejection" : "5-candle breakdown"} confirmed with price below falling EMA20, RSI bearish and same-strike ATM PE premium rising at least 0.3%.`; }
     else if (!cePremium.confirmed && !pePremium.confirmed) reason = "Option-premium confirmation is not available yet. Refresh again after a new quote snapshot; the first refresh establishes the baseline.";
@@ -1088,7 +1100,7 @@
     const vwap = Number(ind.vwap);
     const vwapAvailable = ind.vwap != null && Number.isFinite(vwap) && vwap > 0;
     const vwapState = !vwapAvailable ? "Unavailable — valid volume not supplied" : spot > vwap ? "Spot above VWAP" : spot < vwap ? "Spot below VWAP" : "Spot at VWAP";
-    return {decision,reason,pcr,coverage,stale,spotAge,workerAge,valid:baseValid,ind,candle,cePremium,pePremium,vwapState,
+    return {decision,reason,pcr,coverage,stale,spotAge,marketQuoteAge,quoteTimestampSpread,workerAge,candleAge,candleSpotGap,candleTimestampValid,valid:baseValid,ind,candle,cePremium,pePremium,vwapState,
       checks:{priceBull,priceBear,emaRising,emaFalling,rsiBull,rsiBear,ceConfirmed,peConfirmed}};
   }
   function renderAutomaticMarkets(payload, previousPayload) {
@@ -1112,7 +1124,7 @@
       const candleState = a.candle.text;
       const premiumState = a.cePremium.confirmed ? `Same-strike CE +${a.cePremium.pct.toFixed(2)}%` : a.pePremium.confirmed ? `Same-strike PE +${a.pePremium.pct.toFixed(2)}%` : (a.cePremium.pct == null && a.pePremium.pct == null) ? "Waiting for second snapshot / same-strike baseline" : "No premium confirmation";
       const stateClass = a.decision === "CE BIAS" ? "bull" : a.decision === "PE BIAS" ? "bear" : "neutral";
-      const tile = (name, value, hint, status) => `<div class="entry-tile"><span>${name}</span><strong>${value}</strong><small>${escapeHtml(hint)}</small><em class="${status}">${status === "good" ? "CONFIRMED" : status === "bad" ? "NOT CONFIRMED" : "WAITING"}</em></div>`;
+      const tile = (name, value, hint, status) => `<div class="entry-tile"><span>${name}</span><strong>${value}</strong><small>${escapeHtml(hint)}</small><em class="${a.valid ? status : "wait"}">${!a.valid ? "HISTORICAL ONLY" : status === "good" ? "CONFIRMED" : status === "bad" ? "NOT CONFIRMED" : "WAITING"}</em></div>`;
       return `<article class="a104-card entry-card"><div class="entry-card-head"><div><h3>${title}</h3><small>Spot ₹${a104Format(m.spot)} · ATM ${escapeHtml(String(m.atmStrike??"—"))} · ${escapeHtml(m.expiry||"—")}</small></div><span class="decision-pill ${stateClass}">${a.decision}</span></div>
         <div class="entry-tiles">
           ${tile("PRICE", `₹${a104Format(m.spot)}`, priceState, a.checks.priceBull || a.checks.priceBear ? "good" : "wait")}
@@ -1122,7 +1134,7 @@
           ${tile("OPTION PREMIUM", premiumLabel, premiumState, a.cePremium.confirmed || a.pePremium.confirmed ? "good" : "wait")}
         </div>
         <div class="entry-decision"><div><small>FINAL DECISION</small><strong class="${stateClass}">${a.decision}</strong></div><p>${escapeHtml(a.reason)}</p></div>
-        <div class="entry-meta"><span>Exchange quote age: ${Number.isFinite(a.spotAge)?a.spotAge+"s":"timestamp unavailable"}</span><span>Backend response age: ${Number.isFinite(a.workerAge)?a.workerAge+"s":"timestamp unavailable"}</span><span>Last completed candle age: ${Number.isFinite(Number(i.candleAgeSeconds))?i.candleAgeSeconds+"s":"timestamp unavailable"}</span><span>VWAP: ${i.vwap==null?"Unavailable":"₹"+a104Format(i.vwap)} · ${escapeHtml(a.vwapState)}</span><span>PCR: ${a.pcr==null?"—":a.pcr.toFixed(2)}</span></div>
+        <div class="entry-meta"><span>Market quote age (oldest spot/option timestamp): ${Number.isFinite(a.marketQuoteAge)?a.marketQuoteAge+"s":"timestamp unavailable"}</span><span>Backend response age: ${Number.isFinite(a.workerAge)?a.workerAge+"s":"timestamp unavailable"}</span><span>Last completed candle age (from completed-bar timestamp): ${Number.isFinite(a.candleAge)?a.candleAge+"s":"timestamp unavailable"}</span><span>Candle-to-spot timestamp gap: ${Number.isFinite(a.candleSpotGap)?a.candleSpotGap+"s":"unavailable"}</span><span>VWAP: ${i.vwap==null?"Unavailable":"₹"+a104Format(i.vwap)} · ${escapeHtml(a.vwapState)}</span><span>${title} automatic snapshot PCR (ATM ±₹500 chain): ${a.pcr==null?"—":a.pcr.toFixed(2)}</span><span>Automatic snapshot received: ${escapeHtml(m.fetchedAt||payload.fetchedAt||"unavailable")}</span><span>Oldest exchange timestamp in this market snapshot: ${escapeHtml(m.exchangeDataTimestamp||"unavailable")}</span></div>
         <details class="a104-diagnostics"><summary>Signal validation & data diagnostics</summary><small>
           PRICE: ${a.checks.priceBull?"PASS — above EMA20 with rising EMA":a.checks.priceBear?"PASS — below EMA20 with falling EMA":"WAIT — price/EMA direction not aligned"}<br>
           EMA20: ${a.checks.emaRising?"PASS — rising":a.checks.emaFalling?"PASS — falling":"WAIT — flat or unavailable"}<br>
@@ -1130,7 +1142,7 @@
           CANDLE: ${escapeHtml(a.candle.text)}<br>
           OPTION PREMIUM: CE ${a.cePremium.pct==null?"baseline needed":(a.cePremium.pct>=0.3?"PASS":"WAIT")+" ("+a.cePremium.pct.toFixed(2)+"%)"}; PE ${a.pePremium.pct==null?"baseline needed":(a.pePremium.pct>=0.3?"PASS":"WAIT")+" ("+a.pePremium.pct.toFixed(2)+"%)"}<br>
           DATA GATE: ${a.valid?"PASS":"BLOCKED — one or more required data-quality checks failed"}<br>
-          TIMESTAMP CHECK: backend response ${Number.isFinite(a.workerAge)?a.workerAge+" seconds old":"unavailable"}; underlying exchange quote ${Number.isFinite(a.spotAge)?a.spotAge+" seconds old":"unavailable"}. Backend fetch time is never substituted for exchange time.<br>
+          TIMESTAMP CHECK: automatic-market backend response ${Number.isFinite(a.workerAge)?a.workerAge+" seconds old":"unavailable"}; oldest spot/option quote in this ${title} automatic snapshot ${Number.isFinite(a.marketQuoteAge)?a.marketQuoteAge+" seconds old":"unavailable"}; option timestamp spread ${Number.isFinite(a.quoteTimestampSpread)?a.quoteTimestampSpread+" seconds":"unavailable"}; this is a separate API snapshot from the option-chain panel; its PCR uses this market's ATM ±₹500 strike set. Candle timestamp ${escapeHtml(i.lastCandleCompletedAt||"missing")} (${Number.isFinite(a.candleAge)?a.candleAge+" seconds old":"age unavailable"}); candle/spot gap ${Number.isFinite(a.candleSpotGap)?a.candleSpotGap+" seconds":"unavailable"}. Backend fetch time is never substituted for exchange time.<br>
           Instrument: ${escapeHtml(i.diagnostic?.instrumentSymbol||"unresolved")} · Token: ${escapeHtml(String(i.diagnostic?.instrumentToken??"—"))}<br>Raw: ${Number(i.diagnostic?.rawCandleCount)||0} · Valid: ${Number(i.diagnostic?.validCandleCount)||0} · Completed: ${Number(i.diagnostic?.completedCandleCount??i.candleCount)||0} · Rejected: ${Number(i.diagnostic?.rejectedCandleCount)||0}<br>Retrieval: ${escapeHtml(i.diagnostic?.retrievalStatus||"not reported")} · Last completed: ${escapeHtml(i.diagnostic?.lastCompletedTimestamp||"—")}<br>Rejections — timestamp: ${Number(i.diagnostic?.rejectionReasons?.timestamp)||0}, OHLCV: ${Number(i.diagnostic?.rejectionReasons?.ohlcv)||0}, shape: ${Number(i.diagnostic?.rejectionReasons?.shape)||0}
         </small></details></article>`;
     }).join("");
