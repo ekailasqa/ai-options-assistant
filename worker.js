@@ -1,11 +1,11 @@
 /**
- * AI Trading Assistant V10.5.4 — Cloudflare Worker
+ * AI Trading Assistant V10.6.2 — Cloudflare Worker
  * Zerodha Kite Connect: READ-ONLY endpoints only.
  *
  * Required Worker settings:
  *   Secrets: KITE_API_KEY, KITE_API_SECRET
  *   Variable: FRONTEND_ORIGIN = https://ekailasqa.github.io
- *   KV binding: SESSIONS
+ *   KV binding: KITE_SESSIONS
  *
  * Register this exact redirect URL in Zerodha Kite Connect:
  *   https://ai-trading-backend.ekailaskeshavpatil.workers.dev/auth/zerodha/callback
@@ -16,9 +16,9 @@
 
 const APP_CONFIG = Object.freeze({
   application: "AI Options Assistant",
-  version: "10.6.0",
+  version: "10.6.2",
   broker: "Zerodha",
-  markets: ["NIFTY 50", "NIFTY BANK"],
+  markets: ["NIFTY 50"],
   liveMarketData: "quote_snapshots",
   paperTrading: false,
   realOrdersEnabled: false,
@@ -362,6 +362,16 @@ async function getNiftyOptionSnapshot(env, accessToken) {
 }
 
 
+function isNseRegularSessionNow(now = new Date()) {
+  const weekday = new Intl.DateTimeFormat("en-US", {timeZone:"Asia/Kolkata",weekday:"short"}).format(now);
+  const parts = new Intl.DateTimeFormat("en-GB", {timeZone:"Asia/Kolkata",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(now).split(":").map(Number);
+  const minutes = parts[0] * 60 + parts[1];
+  return ["Mon","Tue","Wed","Thu","Fri"].includes(weekday) && minutes >= 555 && minutes < 930;
+}
+function spotTimestampForBaseline(quote) {
+  return firstValidKiteTimestamp(quote?.timestamp, quote?.last_trade_time);
+}
+
 async function getNiftyTopFiveOtm(env, accessToken) {
   const cacheKey = "instrument-master:NFO:all:v3";
   let rows;
@@ -412,10 +422,37 @@ async function getNiftyTopFiveOtm(env, accessToken) {
   const old = await env.KITE_SESSIONS.get(baselineKey);
   if (old) { try { previous = JSON.parse(old); } catch { previous = null; } }
   const priorMap = previous?.oiBySymbol || {};
-  const withDelta = contractsOut.map(x => ({...x, deltaOi: x.oi != null && Number.isFinite(Number(x.oi)) && Number.isFinite(Number(priorMap[x.symbol])) ? Number(x.oi)-Number(priorMap[x.symbol]) : null,
-    deltaOiBasis: Number.isFinite(Number(priorMap[x.symbol])) ? "consecutive_refresh" : "baseline_pending"}));
+  const priorLtpMap = previous?.ltpBySymbol || {};
+  const sessionWindow = isNseRegularSessionNow();
+  const spotBaselineTimestamp = spotTimestampForBaseline(spotQuote);
+  const quoteTimes = [spotBaselineTimestamp, ...contractsOut.map(x => x.exchangeTimestamp)].filter(Boolean).map(x => Date.parse(x)).filter(Number.isFinite);
+  const quoteFresh = quoteTimes.length === 11 && quoteTimes.every(t => {
+    const age = (Date.now() - t) / 1000;
+    return age >= 0 && age <= 180;
+  });
+  const priorAt = previous?.capturedAt ? Date.parse(previous.capturedAt) : NaN;
+  const previousFreshSameSession = previous?.sessionDate === todayIST && Number.isFinite(priorAt) &&
+    (Date.now() - priorAt) >= 0 && (Date.now() - priorAt) <= 180000;
+  const baselineUsable = sessionWindow && quoteFresh && previousFreshSameSession;
+  const withDelta = contractsOut.map(x => {
+    const priorOi = Number(priorMap[x.symbol]);
+    const priorLtp = Number(priorLtpMap[x.symbol]);
+    const oiValid = baselineUsable && x.oi != null && Number.isFinite(Number(x.oi)) && Number.isFinite(priorOi);
+    const ltpValid = baselineUsable && x.ltp != null && Number.isFinite(Number(x.ltp)) && Number(x.ltp) > 0 && Number.isFinite(priorLtp) && priorLtp > 0;
+    const deltaLtp = ltpValid ? Number(x.ltp)-priorLtp : null;
+    return {...x,
+      deltaOi: oiValid ? Number(x.oi)-priorOi : null,
+      deltaOiBasis: oiValid ? "same_session_consecutive_refresh" : (sessionWindow ? "baseline_pending_or_quote_stale" : "outside_session_suppressed"),
+      deltaLtp: ltpValid ? deltaLtp : null,
+      premiumChangePct: ltpValid ? (deltaLtp/priorLtp)*100 : null,
+      premiumChangeBasis: ltpValid ? "same_session_consecutive_refresh_same_contract" : (sessionWindow ? "baseline_pending_or_quote_stale" : "outside_session_suppressed")};
+  });
   const oiBySymbol = Object.fromEntries(contractsOut.filter(x=>x.oi != null && Number.isFinite(Number(x.oi))).map(x=>[x.symbol,Number(x.oi)]));
-  await env.KITE_SESSIONS.put(baselineKey, JSON.stringify({capturedAt:snapshotAt,oiBySymbol}), {expirationTtl:60*60*36});
+  const ltpBySymbol = Object.fromEntries(contractsOut.filter(x=>x.ltp != null && Number.isFinite(Number(x.ltp)) && Number(x.ltp)>0).map(x=>[x.symbol,Number(x.ltp)]));
+  // Never overwrite the session baseline with closed-market or stale exchange quotes.
+  if (sessionWindow && quoteFresh) {
+    await env.KITE_SESSIONS.put(baselineKey, JSON.stringify({capturedAt:snapshotAt,sessionDate:todayIST,oiBySymbol,ltpBySymbol}), {expirationTtl:60*60*36});
+  }
   const spotTimestamp = firstValidKiteTimestamp(spotQuote.timestamp,spotQuote.last_trade_time);
   const allTimes = [spotTimestamp,...contractsOut.map(x=>x.exchangeTimestamp)].filter(Boolean).map(x=>new Date(x).getTime()).filter(Number.isFinite);
   return {underlying:"NIFTY 50",spot,atmStrike,expiry,sessionDate,fetchedAt:snapshotAt,spotTimestamp,
@@ -423,25 +460,20 @@ async function getNiftyTopFiveOtm(env, accessToken) {
     pcr,oiScope:"five nearest OTM CE + five nearest OTM PE; excludes ATM and all other strikes",
     totalCeOi,totalPeOi,ce:withDelta.filter(x=>x.type==="CE").sort((a,b)=>a.strike-b.strike),
     pe:withDelta.filter(x=>x.type==="PE").sort((a,b)=>b.strike-a.strike),
-    deltaOiNote:"ΔOI is current OI minus the immediately previous successful refresh for the same contract and session date. First refresh establishes baseline; this is not exchange-reported daily ΔOI."};
+    sessionWindow,baselineUsable,quoteFresh,deltaOiNote:"ΔOI and premium changes are calculated only between fresh exchange snapshots in the same NSE session. Closed-session and stale comparisons are suppressed; this is not exchange-reported daily ΔOI."};
 }
 
 async function getAutomaticMarketSnapshots(env, accessToken) {
-  const safe = async (label, task) => {
-    try { return await task(); }
-    catch (error) { return { symbol: label, indicators: { interval: "5minute", candleCount: 0, ema20: null, rsi14: null, vwap: null, vwapStatus: "UNAVAILABLE", valid: false, error: String(error?.message || error).slice(0, 240), diagnostic: { retrievalStatus: "REQUEST_FAILED" } } }; }
-  };
-  const [nifty, bank, niftyIndicators, bankIndicators] = await Promise.all([
-    getUnderlyingSnapshot(env, accessToken, "NIFTY", "NSE:NIFTY 50"),
-    getUnderlyingSnapshot(env, accessToken, "BANKNIFTY", "NSE:NIFTY BANK"),
-    safe("NIFTY 50", () => getIndexIndicators(env, accessToken, "NIFTY 50")),
-    safe("NIFTY BANK", () => getIndexIndicators(env, accessToken, "NIFTY BANK"))
-  ]);
+  let nifty;
+  try {
+    nifty = await getUnderlyingSnapshot(env, accessToken, "NIFTY", "NSE:NIFTY 50");
+  } catch (error) {
+    nifty = {symbol:"NIFTY",indicators:{interval:"5minute",candleCount:0,ema20:null,rsi14:null,vwap:null,vwapStatus:"UNAVAILABLE",valid:false,error:String(error?.message||error).slice(0,240),diagnostic:{retrievalStatus:"REQUEST_FAILED"}}};
+  }
+  const indicators = await getIndexIndicators(env, accessToken, "NIFTY 50").catch(error => ({indicators:{interval:"5minute",candleCount:0,ema20:null,rsi14:null,vwap:null,vwapStatus:"UNAVAILABLE",valid:false,error:String(error?.message||error).slice(0,240),diagnostic:{retrievalStatus:"REQUEST_FAILED"}}}));
   nifty.symbol = "NIFTY";
-  bank.symbol = "BANKNIFTY";
-  nifty.indicators = niftyIndicators.indicators || niftyIndicators;
-  bank.indicators = bankIndicators.indicators || bankIndicators;
-  return [nifty, bank];
+  nifty.indicators = indicators.indicators || indicators;
+  return [nifty];
 }
 
 // Resolve the NSE index instrument token from Kite's instrument master; never guess tokens.

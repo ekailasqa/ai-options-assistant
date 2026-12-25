@@ -16,11 +16,10 @@ function panel() {
  #autoMarketPanel .auto-muted{opacity:.72;font-size:.86rem;line-height:1.45}
  #autoMarketPanel .auto-status{font-weight:700}
  </style><h2>V10.3 Automatic Market Intelligence</h2>
- <p class="auto-muted">NIFTY + BANK NIFTY · Kite read-only snapshots · rule-based analysis · paper only. Auto-refresh every 60 seconds while this page is open.</p>
+ <p class="auto-muted">NIFTY only · Kite read-only snapshots · rule-based analysis. Auto-refresh every 60 seconds while this page is open.</p>
  <div id="autoStatus" class="auto-status">Waiting for Zerodha read-only session…</div>
  <div class="auto-grid">
   <article class="auto-card"><h3>NIFTY</h3><div id="autoNiftySpot" class="auto-big">—</div><div id="autoNiftyStats" class="auto-muted">Awaiting data</div><p id="autoNiftyDecision">NO TRADE</p></article>
-  <article class="auto-card"><h3>BANK NIFTY</h3><div id="autoBankSpot" class="auto-big">—</div><div id="autoBankStats" class="auto-muted">Awaiting data</div><p id="autoBankDecision">NO TRADE</p></article>
  </div>
  <p class="auto-muted">Technical EMA/VWAP/RSI are not inferred from option quotes. This release uses spot LTP and option-chain OI only; it will show NO TRADE when those inputs do not provide sufficient confirmation. VWAP is not available for index spot without valid volume. No broker order routes exist.</p>`;
  host.insertBefore(el,host.children[1]||null);
@@ -40,17 +39,17 @@ function analyse(m) {
 async function refresh() {
  const sid=sessionStorage.getItem(SESSION_KEY);
  if(!sid){$("autoStatus").textContent="Connect Zerodha read-only in the existing connection panel first.";return;}
- $("autoStatus").textContent="Fetching NIFTY and BANK NIFTY snapshots…";
+ $("autoStatus").textContent="Fetching NIFTY snapshot…";
  try{
   const res=await fetch(BACKEND+"/api/zerodha/auto-market",{headers:{Accept:"application/json",Authorization:"Bearer "+sid},cache:"no-store"});
   const data=await res.json(); if(!res.ok) throw new Error(data.error||"Worker request failed");
   for(const m of data.markets||[]){
-   const a=analyse(m), p=m.symbol==="NIFTY"?"Nifty":"Bank";
+   if(m.symbol!=="NIFTY") continue; const a=analyse(m), p="Nifty";
    $("auto"+p+"Spot").textContent=fmt(m.spot);
    $("auto"+p+"Stats").textContent=`Expiry ${m.expiry} · ATM ${m.atmStrike} · PCR ${a.pcr===null?"—":a.pcr.toFixed(2)} · CE OI ${fmt(a.ceOi)} · PE OI ${fmt(a.peOi)} · ${a.fresh?"spot timestamp fresh":"spot timestamp stale"}`;
    $("auto"+p+"Decision").textContent=a.decision+" — "+a.reason;
   }
-  $("autoStatus").textContent="Last automatic refresh: "+new Date(data.fetchedAt).toLocaleTimeString("en-IN")+" · both instruments fetched from Kite.";
+  $("autoStatus").textContent="Last automatic refresh: "+new Date(data.fetchedAt).toLocaleTimeString("en-IN")+" · NIFTY fetched from Kite.";
  }catch(e){$("autoStatus").textContent="Automatic analysis unavailable: "+e.message;}
 }
 panel(); refresh(); setInterval(refresh,60000);

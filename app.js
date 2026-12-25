@@ -933,6 +933,8 @@
   // The Worker retrieves Kite historical candles; this screen is read-only and never places orders.
   let autoRefreshBusy = false;
   let autoLastPayload = null;
+  let latestNiftyUnderlyingAnalysis = null;
+  let latestNiftyOtmSnapshot = null;
   function autoPanel() {
     if ($("v104Panel")) return;
     const host = $("zerodhaPanel") || $("v10Panel")?.parentElement || document.querySelector("main") || document.body;
@@ -950,11 +952,12 @@
         #v104Panel .a104-status{font-weight:700;margin:8px 0} #v104Panel button{padding:10px 14px;border:0;border-radius:9px;background:#2563eb;color:white;font-weight:650;cursor:pointer}
       </style>
       <h2>AI Options Assistant · Automatic Market Analysis</h2>
-      <p class="muted">Five checks before entry: PRICE · EMA 20 · RSI 14 · completed 5-minute CANDLE · ATM OPTION PREMIUM. Breakout and EMA20 pullback-reversal setups are checked independently for NIFTY and BANK NIFTY.</p>
-      <div class="button-row"><button id="a104Refresh">Refresh both markets</button><span id="a104Updated" class="muted">Waiting for Kite session…</span></div>
+      <p class="muted">Five checks before entry: PRICE · EMA 20 · RSI 14 · completed 5-minute CANDLE · ATM OPTION PREMIUM. Breakout and EMA20 pullback-reversal setups are checked for NIFTY only.</p>
+      <div class="button-row"><button id="a104Refresh">Refresh NIFTY analysis</button><span id="a104Updated" class="muted">Waiting for Kite session…</span></div>
       <div id="a104Status" class="a104-status" aria-live="polite">Connect Zerodha read-only to begin automatic analysis.</div>
-      <div id="a104Markets" class="a104-grid"><div class="a104-card">NIFTY: waiting for market data.</div><div class="a104-card">BANK NIFTY: waiting for market data.</div></div>
-      <p class="muted">Transparent rule-based screening, not predictive AI. Two setups are checked: a 5-candle breakout or an EMA20 pullback-and-reversal. ATM premium confirmation compares the same strike and expiry across refreshes. Missing, stale or conflicting inputs produce NO TRADE. VWAP is supplementary when valid volume exists. No orders are placed.</p>`;
+      <div id="a104Markets" class="a104-grid"><div class="a104-card">NIFTY: waiting for market data.</div></div>
+      <p class="muted">Transparent rule-based screening, not predictive AI. Two setups are checked: a 5-candle breakout or an EMA20 pullback-and-reversal. ATM premium confirmation compares the same strike and expiry across refreshes. Missing, stale or conflicting inputs produce NO TRADE. VWAP is supplementary when valid volume exists. No orders are placed.</p>
+      <section class="a104-card" id="niftyOtmConfirmation" style="margin-top:14px"><h3> NIFTY · OI + Price Action Confirmation</h3><p id="niftyOtmDecision">Waiting for fresh underlying and Top 5 OTM snapshots. This layer is supplementary and cannot override a failed data gate.</p><div class="a104-kpis" id="niftyOtmBreadth"><div class="a104-kpi">CE premium breadth: —</div><div class="a104-kpi">PE premium breadth: —</div><div class="a104-kpi">CE OI context: —</div><div class="a104-kpi">PE OI context: —</div></div><small id="niftyOtmExplain">First successful refresh establishes same-contract baselines. Refresh again during the live NSE session to compare.</small></section>`;
     host.parentElement.insertBefore(panel, host);
     $("a104Refresh").addEventListener("click", refreshAutomaticMarkets);
   }
@@ -1111,7 +1114,7 @@
       checks:{priceBull,priceBear,emaRising,emaFalling,rsiBull,rsiBear,ceSetup,peSetup,ceConfirmed,peConfirmed}};
   }
   function renderAutomaticMarkets(payload, previousPayload) {
-    const markets = Array.isArray(payload.markets) ? payload.markets : [];
+    const markets = (Array.isArray(payload.markets) ? payload.markets : []).filter(m => m.symbol === "NIFTY");
     const sessionDate = a104SessionDate();
     const responseAge = a104Age(payload.fetchedAt);
     const previousAge = previousPayload ? a104Age(previousPayload.fetchedAt) : Infinity;
@@ -1122,7 +1125,8 @@
     const cards = markets.map(m => {
       const prior = previousMarkets.find(x => x.symbol === m.symbol) || null;
       const a = a104AnalyseMarket(m, prior), i = a.ind;
-      const title = m.symbol === "BANKNIFTY" ? "BANK NIFTY" : "NIFTY";
+      if (m.symbol === "NIFTY") latestNiftyUnderlyingAnalysis = a;
+      const title = "NIFTY";
       const premium = a.decision === "PE BIAS" ? a.pePremium : a.cePremium;
       const premiumLabel = `ATM CE ₹${a104Format(a.cePremium.current)} · PE ₹${a104Format(a.pePremium.current)}`;
       const priceState = a.checks.priceBull ? "Above rising EMA" : a.checks.priceBear ? "Below falling EMA" : "Trend not aligned";
@@ -1155,8 +1159,8 @@
         </small></details></article>`;
     }).join("");
     $("a104Markets").innerHTML = cards || "No market snapshots returned.";
-    const safe = markets.length === 2 && markets.every((m) => a104AnalyseMarket(m, previousMarkets.find(x=>x.symbol===m.symbol)||null).valid);
-    $("a104Status").textContent = safe ? "Live data checks passed. Each index has an independent five-point entry decision." : "DATA GATE: refresh and check each market's five entry indicators. Missing or stale data means NO TRADE.";
+    const safe = markets.length === 1 && markets.every((m) => a104AnalyseMarket(m, previousMarkets.find(x=>x.symbol===m.symbol)||null).valid);
+    $("a104Status").textContent = safe ? "Live NIFTY data checks passed. Five-point entry decision is available." : "DATA GATE: refresh and check each market's five entry indicators. Missing or stale data means NO TRADE.";
     $("a104Updated").textContent = "Backend response: " + (Number.isFinite(responseAge) ? `${Math.max(0,responseAge)} sec old` : "timestamp unavailable") +
       " · Session: " + (isNseSessionWindow() ? "NSE regular window" : "CLOSED / reference data only") +
       " · Premium baseline: " + (baselineAllowed ? "same-session consecutive snapshot" : "reset / waiting for first valid in-session snapshot");
@@ -1166,11 +1170,12 @@
     const settings = readKiteSettings();
     const sessionId = sessionStorage.getItem("aiOptionsKiteSessionV8") || "";
     if (!sessionId) { $("a104Status").textContent = "Connect Zerodha read-only first. No API secret or access token is needed in the browser."; return; }
-    autoRefreshBusy = true; $("a104Status").textContent = "Fetching NIFTY + BANK NIFTY spot, option quotes and 5-minute candles…";
+    autoRefreshBusy = true; $("a104Status").textContent = "Fetching NIFTY spot, option quotes and completed 5-minute candles…";
     try {
       const response = await fetch(settings.backend + "/api/zerodha/auto-market", {method:"GET",credentials:"omit",cache:"no-store",headers:{Accept:"application/json",Authorization:"Bearer "+sessionId}});
       const data = await readBackendJson(response,"/api/zerodha/auto-market");
       const previous = autoLastPayload; renderAutomaticMarkets(data, previous);
+      if (latestNiftyOtmSnapshot) renderNiftyOtmConfirmation(latestNiftyOtmSnapshot);
       // Never carry an overnight, stale or out-of-session premium baseline into a new session.
       autoLastPayload = isNseSessionWindow() && a104Age(data.fetchedAt) >= 0 && a104Age(data.fetchedAt) <= 180
         ? {...data, sessionDate:a104SessionDate()} : null;
@@ -1178,6 +1183,41 @@
       $("a104Status").textContent = "Automatic analysis unavailable: " + error.message + ". Decision remains NO TRADE.";
     } finally { autoRefreshBusy = false; }
   }
+  function renderNiftyOtmConfirmation(data) {
+    const out = $("niftyOtmDecision"), grid = $("niftyOtmBreadth"), note = $("niftyOtmExplain");
+    if (!out || !grid || !note) return;
+    const a = latestNiftyUnderlyingAnalysis;
+    const nowAge = data?.oldestExchangeTimestamp ? Math.floor((Date.now()-a104ParseTimestamp(data.oldestExchangeTimestamp))/1000) : Infinity;
+    const contractAges = [...(data?.ce || []), ...(data?.pe || [])].map(x => a104Age(x.exchangeTimestamp));
+    const contractCoverageGood = contractAges.length === 10 && contractAges.every(age => Number.isFinite(age) && age >= 0 && age <= 180);
+    const fresh = Number.isFinite(nowAge) && nowAge >= 0 && nowAge <= 180 && contractCoverageGood && a104Age(data?.fetchedAt) >= 0 && a104Age(data?.fetchedAt) <= 180 && isNseSessionWindow();
+    const count = list => list.filter(x => fresh && Number.isFinite(Number(x.premiumChangePct)) && Number(x.premiumChangePct) >= 0.3).length;
+    const ce = Array.isArray(data?.ce) ? data.ce : [], pe = Array.isArray(data?.pe) ? data.pe : [];
+    const ceRise = count(ce), peRise = count(pe);
+    const oiContext = list => {
+      const ready = list.filter(x => x.deltaOi != null && x.premiumChangePct != null && Number.isFinite(Number(x.deltaOi)) && Number.isFinite(Number(x.premiumChangePct)));
+      const buildup = ready.filter(x => Number(x.deltaOi)>0 && Number(x.premiumChangePct)>=0.3).length;
+      const covering = ready.filter(x => Number(x.deltaOi)<0 && Number(x.premiumChangePct)>=0.3).length;
+      const unwinding = ready.filter(x => Number(x.deltaOi)<0 && Number(x.premiumChangePct)<-0.3).length;
+      return {ready:ready.length,buildup,covering,unwinding};
+    };
+    const ceOi = oiContext(ce), peOi = oiContext(pe);
+    const base = a && a.valid;
+    let decision = "NO TRADE — WAIT FOR VALID DATA";
+    let reason = "Underlying five-check data gate has not passed.";
+    if (!fresh) reason = "Top 5 OTM quotes are stale, outside the NSE session, or missing timestamps. Do not use this snapshot as confirmation.";
+    else if (!base) reason = "NIFTY underlying data gate is not valid. OTM activity cannot create a trade signal by itself.";
+    else if (a.checks.ceSetup && ceRise >= 3 && peRise < 3) { decision = "CE SIDE SUPPORTED — CONFIRMATION ONLY"; reason = "Bullish underlying setup is aligned with rising premiums in at least 3 of 5 OTM CE contracts. Check the existing ATM premium gate; this is not an order instruction."; }
+    else if (a.checks.peSetup && peRise >= 3 && ceRise < 3) { decision = "PE SIDE SUPPORTED — CONFIRMATION ONLY"; reason = "Bearish underlying setup is aligned with rising premiums in at least 3 of 5 OTM PE contracts. Check the existing ATM premium gate; this is not an order instruction."; }
+    else if (ceRise >= 3 && peRise >= 3) reason = "Both CE and PE premiums are rising broadly; possible volatility expansion or mixed positioning. No directional confirmation.";
+    else if (a.checks.ceSetup || a.checks.peSetup) reason = "Underlying directional setup exists, but OTM premium breadth has not confirmed it. Wait for at least 3 of 5 same-side premiums to rise by 0.3% or more.";
+    else reason = "No complete NIFTY breakout/pullback setup. OTM option activity is informational only.";
+    const box = (label, value) => `<div class="a104-kpi"><small>${label}</small><strong>${value}</strong></div>`;
+    grid.innerHTML = box("CE premium breadth", `${ceRise}/5 rising ≥0.30%`) + box("PE premium breadth", `${peRise}/5 rising ≥0.30%`) + box("CE OI context", `${ceOi.buildup} buildup · ${ceOi.covering} covering`) + box("PE OI context", `${peOi.buildup} buildup · ${peOi.covering} covering`);
+    out.innerHTML = `<strong>${decision}</strong><br>${escapeHtml(reason)}`;
+    note.textContent = `Quote age: ${nowAge}s · Snapshot comparison: ${fresh && ce.concat(pe).some(x=>x.premiumChangePct!=null) ? "same-session fresh baseline available" : "baseline unavailable / comparison blocked"} · Underlying setup: ${a ? (a.checks.ceSetup?"CE":a.checks.peSetup?"PE":"NONE") : "unavailable"}. OI context counts are descriptive only: rising OI with rising premium is a conventional buildup pattern; falling OI with rising premium is a conventional short-covering pattern. OI alone cannot identify whether buyers or writers initiated positions. First snapshot / missing baselines are excluded.`;
+  }
+
   let niftyOtmBusy = false;
   async function refreshNiftyOtm() {
     if (niftyOtmBusy) return;
@@ -1192,8 +1232,9 @@
     try {
       const response = await fetch(settings.backend + "/api/zerodha/nifty-otm", {method:"GET",credentials:"omit",cache:"no-store",headers:{Accept:"application/json",Authorization:"Bearer "+sessionId}});
       const data = await readBackendJson(response,"/api/zerodha/nifty-otm");
+      latestNiftyOtmSnapshot = data;
       const fmt = value => value == null || !Number.isFinite(Number(value)) ? "—" : Number(value).toLocaleString("en-IN",{maximumFractionDigits:2});
-      const delta = value => value == null ? "Baseline" : (Number(value)>0?"+":"")+Number(value).toLocaleString("en-IN");
+      const delta = value => value == null ? "—" : (Number(value)>0?"+":"")+Number(value).toLocaleString("en-IN");
       const ce = Array.isArray(data.ce)?data.ce:[], pe=Array.isArray(data.pe)?data.pe:[];
       const rows = Array.from({length:5},(_,i)=>{
         const c=ce[i]||{}, q=pe[i]||{};
@@ -1202,8 +1243,9 @@
       if(body) body.innerHTML=rows;
       if($("niftyOtmExpiry")) $("niftyOtmExpiry").textContent=`Expiry ${data.expiry||"—"} · Spot ₹${fmt(data.spot)} · ATM ${fmt(data.atmStrike)}`;
       const age = data.oldestExchangeTimestamp ? Math.round((Date.now()-new Date(data.oldestExchangeTimestamp).getTime())/1000) : null;
-      if(metrics) metrics.innerHTML=`<strong>Top 5 OTM PCR: ${data.pcr==null?"—":Number(data.pcr).toFixed(2)}</strong><br>CE OI total: ${fmt(data.totalCeOi)} · PE OI total: ${fmt(data.totalPeOi)}<br>Oldest exchange timestamp: ${escapeHtml(data.oldestExchangeTimestamp||"Unavailable")} · Age: ${Number.isFinite(age)?age+" sec":"Unavailable"}<br>Scope: ${escapeHtml(data.oiScope||"Top 5 OTM contracts")}`;
+      if(metrics) metrics.innerHTML=`<strong>Top 5 OTM PCR: ${data.pcr==null?"—":Number(data.pcr).toFixed(2)}</strong><br>CE OI total: ${fmt(data.totalCeOi)} · PE OI total: ${fmt(data.totalPeOi)}<br>Oldest exchange timestamp: ${escapeHtml(data.oldestExchangeTimestamp||"Unavailable")} · Age: ${Number.isFinite(age)?age+" sec":"Unavailable"}<br>OI / premium comparison: ${data.baselineUsable?"Fresh same-session comparison":"SUPPRESSED — " + (data.sessionWindow?"waiting for two fresh snapshots":"outside NSE session") }<br>Scope: ${escapeHtml(data.oiScope||"Top 5 OTM contracts")}`;
       if(status) status.textContent=`Kite snapshot received ${new Date(data.fetchedAt).toLocaleTimeString("en-IN")} · ${ce.length} CE + ${pe.length} PE contracts · ${age!=null&&age>=0&&age<=180?"timestamp recent":"timestamp stale or unavailable — do not use as live confirmation"}.`;
+      renderNiftyOtmConfirmation(data);
     } catch(error) {
       if(status) status.textContent="OTM data unavailable: "+error.message+". No inference is made; retry after checking the Kite connection.";
     } finally { niftyOtmBusy=false; }

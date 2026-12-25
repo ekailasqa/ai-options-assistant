@@ -77,3 +77,6 @@ This ZIP contains the frontend and Cloudflare Worker source. Deploy the frontend
 - Labels PCR by calculation scope: NIFTY displayed-chain PCR versus each automatic market's returned option-chain PCR.
 - Backend response age remains separate from exchange quote age.
 - No change to the entry strategy, Kite read-only access, secrets, KV binding, or environment variables.
+
+
+V10.6.2 adds the NIFTY OI + Price Action Confirmation panel. See RELEASE-NOTES-V10.6.2.md.
