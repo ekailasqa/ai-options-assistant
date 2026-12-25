@@ -405,3 +405,6 @@ button.primary, button.secondary, #a104Refresh { min-height:42px; border-radius:
 #v104Panel .entry-meta{display:flex;gap:8px 14px;flex-wrap:wrap;margin-top:12px;color:#9eb2cc;font-size:11px}
 #v104Panel .a104-diagnostics{margin-top:12px;color:#9eb2cc;font-size:12px}
 @media(max-width:520px){#v104Panel .entry-tiles{grid-template-columns:1fr 1fr}#v104Panel .entry-tile{min-height:116px;padding:11px}#v104Panel .entry-tile:last-child{grid-column:1/-1}}
+
+/* Read-only release: hide legacy paper-trading and manual confluence UI. */
+#performancePanel, #v9DecisionPanel, #v10Panel, #paperTracker, #paperHistory, #reportsPanel, #imageJournal, #historyTools { display: none !important; }

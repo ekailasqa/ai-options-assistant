@@ -16,11 +16,11 @@
 
 const APP_CONFIG = Object.freeze({
   application: "AI Options Assistant",
-  version: "10.5.0",
+  version: "10.6.0",
   broker: "Zerodha",
   markets: ["NIFTY 50", "NIFTY BANK"],
   liveMarketData: "quote_snapshots",
-  paperTrading: true,
+  paperTrading: false,
   realOrdersEnabled: false,
   capital: 10000,
   dailyLossLimit: 500,
@@ -50,7 +50,7 @@ export default {
           application: APP_CONFIG.application,
           version: APP_CONFIG.version,
           broker: APP_CONFIG.broker,
-          paperTrading: APP_CONFIG.paperTrading,
+          paperTrading: false,
           realOrdersEnabled: APP_CONFIG.realOrdersEnabled,
           zerodhaRoutes: [
             "/auth/zerodha/login",
@@ -58,6 +58,7 @@ export default {
             "/api/zerodha/summary",
             "/api/zerodha/market",
             "/api/zerodha/auto-market",
+            "/api/zerodha/nifty-otm",
             "/api/zerodha/session"
           ]
         }, 200, origin, allowedOrigin);
@@ -111,7 +112,7 @@ export default {
             riskPerTrade: APP_CONFIG.riskPerTrade,
             maxTradesPerDay: APP_CONFIG.maxTradesPerDay
           },
-          paperTrading: true,
+          paperTrading: false,
           realOrdersEnabled: false
         }, 200, origin, allowedOrigin);
       }
@@ -128,6 +129,13 @@ export default {
         if (!session) return json({ connected: false, error: "Please connect Zerodha again." }, 401, origin, allowedOrigin);
         const markets = await getAutomaticMarketSnapshots(env, session.accessToken);
         return json({ connected: true, mode: "read_only_automatic_analysis_inputs", fetchedAt: new Date().toISOString(), markets }, 200, origin, allowedOrigin);
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/zerodha/nifty-otm") {
+        const session = await getSession(request, env);
+        if (!session) return json({ connected: false, error: "Please connect Zerodha again." }, 401, origin, allowedOrigin);
+        const result = await getNiftyTopFiveOtm(env, session.accessToken);
+        return json({ connected: true, mode: "read_only_nifty_top5_otm", ...result }, 200, origin, allowedOrigin);
       }
 
       if (request.method === "DELETE" && url.pathname === "/api/zerodha/session") {
@@ -353,6 +361,70 @@ async function getNiftyOptionSnapshot(env, accessToken) {
     fetchedAt: new Date().toISOString(), exchangeDataTimestamp, exchangeDataTimestampSource: "oldest available timestamp across displayed NIFTY ±250-point option chain and spot; may fall back to last_trade_time outside session", spotExchangeTimestamp, spotExchangeTimestampSource, chain };
 }
 
+
+async function getNiftyTopFiveOtm(env, accessToken) {
+  const cacheKey = "instrument-master:NFO:all:v3";
+  let rows;
+  const cached = await env.KITE_SESSIONS.get(cacheKey);
+  if (cached) { try { rows = JSON.parse(cached); } catch { rows = null; } }
+  if (!Array.isArray(rows) || !rows.length) {
+    const response = await fetch(`${KITE_API}/instruments/NFO`, { headers: { "X-Kite-Version": "3", "Authorization": `token ${env.KITE_API_KEY}:${accessToken}` } });
+    if (!response.ok) throw new Error(`NFO instrument master failed (HTTP ${response.status}).`);
+    rows = parseKiteCsv(await response.text()).filter(r => r.segment === "NFO-OPT" && r.exchange === "NFO" && (r.instrument_type === "CE" || r.instrument_type === "PE"));
+    await env.KITE_SESSIONS.put(cacheKey, JSON.stringify(rows), { expirationTtl: 86400 });
+  }
+  const todayIST = new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+  const niftyRows = rows.filter(r => String(r.tradingsymbol || "").startsWith("NIFTY") && r.expiry >= todayIST);
+  const expiries = [...new Set(niftyRows.map(r => r.expiry))].sort();
+  if (!expiries.length) throw new Error("No unexpired NIFTY option contracts were found in Kite instrument master.");
+  const expiry = expiries[0];
+  const spotKey = "NSE:NIFTY 50";
+  const spotResult = await kiteGet(`/quote?i=${encodeURIComponent(spotKey)}`, env, accessToken);
+  const spotQuote = spotResult.data?.[spotKey] || {};
+  const spot = Number(spotQuote.last_price);
+  if (!Number.isFinite(spot) || spot <= 0) throw new Error("NIFTY spot quote is unavailable.");
+  const contracts = niftyRows.filter(r => r.expiry === expiry);
+  const strikes = [...new Set(contracts.map(r => Number(r.strike)).filter(Number.isFinite))].sort((a,b)=>a-b);
+  if (!strikes.length) throw new Error("No valid NIFTY strikes found for the nearest expiry.");
+  const atmStrike = strikes.reduce((best, value) => Math.abs(value-spot) < Math.abs(best-spot) ? value : best, strikes[0]);
+  const ce = contracts.filter(r => r.instrument_type === "CE" && Number(r.strike) > atmStrike).sort((a,b)=>Number(a.strike)-Number(b.strike)).slice(0,5);
+  const pe = contracts.filter(r => r.instrument_type === "PE" && Number(r.strike) < atmStrike).sort((a,b)=>Number(b.strike)-Number(a.strike)).slice(0,5);
+  const chosen = [...ce, ...pe];
+  if (ce.length !== 5 || pe.length !== 5) throw new Error(`Nearest expiry does not contain five OTM contracts on each side (CE ${ce.length}/5, PE ${pe.length}/5).`);
+  const params = new URLSearchParams(); chosen.forEach(r => params.append("i", `NFO:${r.tradingsymbol}`));
+  const quoteResult = await kiteGet(`/quote?${params.toString()}`, env, accessToken);
+  const contractsOut = chosen.map(r => {
+    const q = quoteResult.data?.[`NFO:${r.tradingsymbol}`] || {};
+    return { symbol:r.tradingsymbol, strike:Number(r.strike), type:r.instrument_type, ltp:q.last_price ?? null,
+      oi:q.oi ?? q.open_interest ?? null, volume:q.volume ?? null,
+      exchangeTimestamp:firstValidKiteTimestamp(q.timestamp,q.last_trade_time),
+      timestampSource:normalizeKiteTimestamp(q.timestamp)?"timestamp":(normalizeKiteTimestamp(q.last_trade_time)?"last_trade_time_reference":"unavailable") };
+  });
+  const byType = type => contractsOut.filter(x=>x.type===type).sort((a,b)=>type==="CE"?a.strike-b.strike:b.strike-a.strike);
+  const calls = byType("CE"), puts = byType("PE");
+  const totalCeOi = calls.reduce((n,x)=>n+(Number(x.oi)||0),0);
+  const totalPeOi = puts.reduce((n,x)=>n+(Number(x.oi)||0),0);
+  const pcr = totalCeOi > 0 ? totalPeOi/totalCeOi : null;
+  const snapshotAt = new Date().toISOString();
+  const sessionDate = todayIST;
+  const baselineKey = `nifty-otm-oi:${sessionDate}:${expiry}`;
+  let previous = null;
+  const old = await env.KITE_SESSIONS.get(baselineKey);
+  if (old) { try { previous = JSON.parse(old); } catch { previous = null; } }
+  const priorMap = previous?.oiBySymbol || {};
+  const withDelta = contractsOut.map(x => ({...x, deltaOi: x.oi != null && Number.isFinite(Number(x.oi)) && Number.isFinite(Number(priorMap[x.symbol])) ? Number(x.oi)-Number(priorMap[x.symbol]) : null,
+    deltaOiBasis: Number.isFinite(Number(priorMap[x.symbol])) ? "consecutive_refresh" : "baseline_pending"}));
+  const oiBySymbol = Object.fromEntries(contractsOut.filter(x=>x.oi != null && Number.isFinite(Number(x.oi))).map(x=>[x.symbol,Number(x.oi)]));
+  await env.KITE_SESSIONS.put(baselineKey, JSON.stringify({capturedAt:snapshotAt,oiBySymbol}), {expirationTtl:60*60*36});
+  const spotTimestamp = firstValidKiteTimestamp(spotQuote.timestamp,spotQuote.last_trade_time);
+  const allTimes = [spotTimestamp,...contractsOut.map(x=>x.exchangeTimestamp)].filter(Boolean).map(x=>new Date(x).getTime()).filter(Number.isFinite);
+  return {underlying:"NIFTY 50",spot,atmStrike,expiry,sessionDate,fetchedAt:snapshotAt,spotTimestamp,
+    oldestExchangeTimestamp:allTimes.length?new Date(Math.min(...allTimes)).toISOString():null,
+    pcr,oiScope:"five nearest OTM CE + five nearest OTM PE; excludes ATM and all other strikes",
+    totalCeOi,totalPeOi,ce:withDelta.filter(x=>x.type==="CE").sort((a,b)=>a.strike-b.strike),
+    pe:withDelta.filter(x=>x.type==="PE").sort((a,b)=>b.strike-a.strike),
+    deltaOiNote:"ΔOI is current OI minus the immediately previous successful refresh for the same contract and session date. First refresh establishes baseline; this is not exchange-reported daily ΔOI."};
+}
 
 async function getAutomaticMarketSnapshots(env, accessToken) {
   const safe = async (label, task) => {

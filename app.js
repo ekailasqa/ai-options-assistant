@@ -1178,10 +1178,42 @@
       $("a104Status").textContent = "Automatic analysis unavailable: " + error.message + ". Decision remains NO TRADE.";
     } finally { autoRefreshBusy = false; }
   }
+  let niftyOtmBusy = false;
+  async function refreshNiftyOtm() {
+    if (niftyOtmBusy) return;
+    const status = $("niftyOtmStatus");
+    const body = $("niftyOtmBody");
+    const metrics = $("niftyOtmMetrics");
+    const sessionId = sessionStorage.getItem("aiOptionsKiteSessionV8") || "";
+    if (!sessionId) { if(status) status.textContent = "Connect Zerodha read-only first. No OTM data requested."; return; }
+    const settings = readKiteSettings();
+    niftyOtmBusy = true;
+    if(status) status.textContent = "Fetching NIFTY spot and ten nearest OTM contracts from Kite…";
+    try {
+      const response = await fetch(settings.backend + "/api/zerodha/nifty-otm", {method:"GET",credentials:"omit",cache:"no-store",headers:{Accept:"application/json",Authorization:"Bearer "+sessionId}});
+      const data = await readBackendJson(response,"/api/zerodha/nifty-otm");
+      const fmt = value => value == null || !Number.isFinite(Number(value)) ? "—" : Number(value).toLocaleString("en-IN",{maximumFractionDigits:2});
+      const delta = value => value == null ? "Baseline" : (Number(value)>0?"+":"")+Number(value).toLocaleString("en-IN");
+      const ce = Array.isArray(data.ce)?data.ce:[], pe=Array.isArray(data.pe)?data.pe:[];
+      const rows = Array.from({length:5},(_,i)=>{
+        const c=ce[i]||{}, q=pe[i]||{};
+        return `<tr><td>${escapeHtml(c.symbol||"—")}</td><td>${fmt(c.strike)}</td><td>${fmt(c.ltp)}</td><td>${fmt(c.oi)}</td><td>${delta(c.deltaOi)}</td><td>${escapeHtml(q.symbol||"—")}</td><td>${fmt(q.strike)}</td><td>${fmt(q.ltp)}</td><td>${fmt(q.oi)}</td><td>${delta(q.deltaOi)}</td></tr>`;
+      }).join("");
+      if(body) body.innerHTML=rows;
+      if($("niftyOtmExpiry")) $("niftyOtmExpiry").textContent=`Expiry ${data.expiry||"—"} · Spot ₹${fmt(data.spot)} · ATM ${fmt(data.atmStrike)}`;
+      const age = data.oldestExchangeTimestamp ? Math.round((Date.now()-new Date(data.oldestExchangeTimestamp).getTime())/1000) : null;
+      if(metrics) metrics.innerHTML=`<strong>Top 5 OTM PCR: ${data.pcr==null?"—":Number(data.pcr).toFixed(2)}</strong><br>CE OI total: ${fmt(data.totalCeOi)} · PE OI total: ${fmt(data.totalPeOi)}<br>Oldest exchange timestamp: ${escapeHtml(data.oldestExchangeTimestamp||"Unavailable")} · Age: ${Number.isFinite(age)?age+" sec":"Unavailable"}<br>Scope: ${escapeHtml(data.oiScope||"Top 5 OTM contracts")}`;
+      if(status) status.textContent=`Kite snapshot received ${new Date(data.fetchedAt).toLocaleTimeString("en-IN")} · ${ce.length} CE + ${pe.length} PE contracts · ${age!=null&&age>=0&&age<=180?"timestamp recent":"timestamp stale or unavailable — do not use as live confirmation"}.`;
+    } catch(error) {
+      if(status) status.textContent="OTM data unavailable: "+error.message+". No inference is made; retry after checking the Kite connection.";
+    } finally { niftyOtmBusy=false; }
+  }
+
   function initV104() {
     autoPanel();
-    if (sessionStorage.getItem("aiOptionsKiteSessionV8")) refreshAutomaticMarkets();
-    setInterval(() => { if (sessionStorage.getItem("aiOptionsKiteSessionV8") && isNseSessionWindow()) refreshAutomaticMarkets(); }, 60000);
+    $("refreshNiftyOtmBtn")?.addEventListener("click", refreshNiftyOtm);
+    if (sessionStorage.getItem("aiOptionsKiteSessionV8")) { refreshAutomaticMarkets(); refreshNiftyOtm(); }
+    setInterval(() => { if (sessionStorage.getItem("aiOptionsKiteSessionV8") && isNseSessionWindow()) { refreshAutomaticMarkets(); refreshNiftyOtm(); } }, 60000);
   }
 
   // V9: transparent, deterministic confluence scoring. External-source readings are user-entered.

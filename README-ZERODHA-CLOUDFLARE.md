@@ -8,7 +8,7 @@ The frontend stores the opaque session ID returned by the Worker callback in `se
 
 ## Cloudflare Worker settings
 
-Deploy `worker.js` as the Worker script. Configure:
+Deploy the updated `worker.js` as the existing Worker script (do not create a second Worker). Configure:
 
 - Secret `KITE_API_KEY`
 - Secret `KITE_API_SECRET`
@@ -24,7 +24,15 @@ Deploy the Worker after saving bindings and secrets. Do not put `KITE_API_SECRET
 
 ## GitHub Pages
 
-Upload the updated `app.js` and the rest of the site files. The `worker.js` file is for Cloudflare only; it does not need to be hosted by GitHub Pages.
+Upload the updated `index.html`, `app.js`, `styles.css`, and the remaining site assets. The `worker.js` file is for Cloudflare only; it does not need to be hosted by GitHub Pages. Paper-trading panels, trade history, reports, image journal and manual paper-confluence panels are hidden in this read-only release.
+
+## Automated NIFTY Top 5 OTM
+
+The Worker endpoint `/api/zerodha/nifty-otm` downloads/caches the NFO instrument master, selects the nearest unexpired NIFTY expiry, derives ATM from the live NSE:NIFTY 50 spot quote, and fetches the five nearest OTM CE strikes above ATM plus five nearest OTM PE strikes below ATM. It returns LTP, OI, quote timestamps, totals and PCR for this exact ten-contract scope.
+
+The first successful refresh establishes the OI baseline. Later refreshes calculate ΔOI against the immediately previous successful refresh for the same session date, expiry and contract. This is not exchange-reported daily ΔOI. The OI baseline is stored in the existing `KITE_SESSIONS` KV namespace under a separate key prefix; no new binding is required.
+
+The frontend refreshes this endpoint on demand and every 60 seconds while the NSE regular-session window is open and a Kite session is available. This is browser-driven polling: it runs while the app is open, not as a background Cloudflare Cron job. No order endpoint is implemented or called.
 
 ## Verify
 
