@@ -963,9 +963,27 @@
     if (value == null || value === "" || !Number.isFinite(Number(value))) return "Unavailable";
     return Number(value).toLocaleString("en-IN", {minimumFractionDigits:digits,maximumFractionDigits:digits});
   }
+  function a104ParseTimestamp(timestamp) {
+    if (timestamp == null || timestamp === "") return NaN;
+    if (typeof timestamp === "number" || /^\d+(\.\d+)?$/.test(String(timestamp).trim())) {
+      const raw = Number(timestamp);
+      if (!Number.isFinite(raw) || raw <= 0) return NaN;
+      const ms = raw < 1e12 ? raw * 1000 : raw;
+      return ms >= Date.UTC(2000, 0, 1) ? ms : NaN;
+    }
+    const raw = String(timestamp).trim();
+    const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+    const t = Date.parse(hasTimezone ? raw : raw.replace(" ", "T") + "+05:30");
+    return Number.isFinite(t) && t >= Date.UTC(2000, 0, 1) ? t : NaN;
+  }
   function a104Age(timestamp) {
-    const t = Date.parse(timestamp || "");
+    const t = a104ParseTimestamp(timestamp);
     return Number.isFinite(t) ? Math.floor((Date.now()-t)/1000) : Infinity;
+  }
+  function a104SessionDate(now = new Date()) {
+    const parts = new Intl.DateTimeFormat("en-CA", {timeZone:TIMEZONE,year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(now);
+    const p = Object.fromEntries(parts.map(x=>[x.type,x.value]));
+    return `${p.year}-${p.month}-${p.day}`;
   }
   function a104FindAtmPremium(market, type) {
     const strike = Number(market.atmStrike);
@@ -1019,6 +1037,14 @@
   }
   function a104AnalyseMarket(market, previousMarket) {
     const chain = Array.isArray(market.chain) ? market.chain : [];
+    // Premium confirmation is valid only between two fresh snapshots from the same NSE session.
+    const currentSessionDate = a104SessionDate();
+    const currentFetchAge = a104Age(market.fetchedAt);
+    const previousFetchAge = previousMarket ? a104Age(previousMarket.fetchedAt) : Infinity;
+    const sameSessionBaseline = isNseSessionWindow() && previousMarket &&
+      market.sessionDate === currentSessionDate && previousMarket.sessionDate === currentSessionDate &&
+      currentFetchAge >= 0 && currentFetchAge <= 180 && previousFetchAge >= 0 && previousFetchAge <= 180;
+    if (!sameSessionBaseline) previousMarket = null;
     const ceOi = chain.filter(x=>x.type==="CE").reduce((s,x)=>s+(Number(x.oi)||0),0);
     const peOi = chain.filter(x=>x.type==="PE").reduce((s,x)=>s+(Number(x.oi)||0),0);
     const pcr = ceOi > 0 ? peOi/ceOi : null;
@@ -1026,6 +1052,7 @@
     const coverage = chain.length ? times.length/chain.length : 0;
     const stale = times.filter(x=>x>180).length;
     const spotAge = a104Age(market.spotTimestamp);
+    const workerAge = a104Age(market.fetchedAt);
     const ind = market.indicators || {};
     const candleAge = Number(ind.candleAgeSeconds);
     const session = isNseSessionWindow();
@@ -1033,8 +1060,8 @@
     const candle = a104CandleSignal(market, ema);
     const cePremium = a104PremiumChange(market, previousMarket, "CE");
     const pePremium = a104PremiumChange(market, previousMarket, "PE");
-    const baseValid = session && spotAge >= 0 && spotAge <= 180 && coverage >= .8 && stale === 0 &&
-      ind.valid === true && Number.isFinite(candleAge) && candleAge <= 600 &&
+    const baseValid = session && workerAge >= 0 && workerAge <= 180 && spotAge >= 0 && spotAge <= 180 && coverage >= .8 && stale === 0 &&
+      ind.valid === true && Number.isFinite(candleAge) && candleAge >= 0 && candleAge <= 600 &&
       Number.isFinite(ema) && Number.isFinite(previousEma) && Number.isFinite(rsi) &&
       Number.isFinite(spot) && pcr != null && candle.side !== "NONE";
     const emaRising = ema > previousEma;
@@ -1047,8 +1074,9 @@
     const peConfirmed = baseValid && priceBear && rsiBear && candle.side === "BEAR" && pePremium.confirmed;
     let decision = "NO TRADE", reason = "Wait for all five checks to align on a completed 5-minute candle.";
     if (!session) reason = "NSE regular session is closed.";
-    else if (spotAge > 180 || !Number.isFinite(spotAge)) reason = "Underlying quote is stale or missing.";
-    else if (coverage < .8 || stale > 0) reason = "Option-chain exchange timestamps are incomplete or stale.";
+    else if (workerAge < 0 || workerAge > 180 || !Number.isFinite(workerAge)) reason = "Backend response timestamp is invalid or stale; backend refresh time is not exchange quote time.";
+    else if (spotAge < 0 || spotAge > 180 || !Number.isFinite(spotAge)) reason = "Underlying exchange quote timestamp is invalid, missing or stale.";
+    else if (coverage < .8 || stale > 0) reason = "Option-chain exchange timestamps are incomplete, future-dated or stale.";
     else if (ind.error) reason = "Historical candle request failed: " + String(ind.error).slice(0, 180);
     else if (!ind.valid || candleAge > 600 || !Number.isFinite(candleAge)) reason = "Completed 5-minute candle is stale or indicator history is insufficient.";
     else if (ceConfirmed) { decision = "CE BIAS"; reason = `${candle.setup === "PULLBACK" ? "EMA20 pullback reversal" : "5-candle breakout"} confirmed with price above rising EMA20, RSI bullish and same-strike ATM CE premium rising at least 0.3%.`; }
@@ -1060,12 +1088,18 @@
     const vwap = Number(ind.vwap);
     const vwapAvailable = ind.vwap != null && Number.isFinite(vwap) && vwap > 0;
     const vwapState = !vwapAvailable ? "Unavailable — valid volume not supplied" : spot > vwap ? "Spot above VWAP" : spot < vwap ? "Spot below VWAP" : "Spot at VWAP";
-    return {decision,reason,pcr,coverage,stale,spotAge,valid:baseValid,ind,candle,cePremium,pePremium,vwapState,
+    return {decision,reason,pcr,coverage,stale,spotAge,workerAge,valid:baseValid,ind,candle,cePremium,pePremium,vwapState,
       checks:{priceBull,priceBear,emaRising,emaFalling,rsiBull,rsiBear,ceConfirmed,peConfirmed}};
   }
   function renderAutomaticMarkets(payload, previousPayload) {
     const markets = Array.isArray(payload.markets) ? payload.markets : [];
-    const previousMarkets = Array.isArray(previousPayload?.markets) ? previousPayload.markets : [];
+    const sessionDate = a104SessionDate();
+    const responseAge = a104Age(payload.fetchedAt);
+    const previousAge = previousPayload ? a104Age(previousPayload.fetchedAt) : Infinity;
+    const baselineAllowed = isNseSessionWindow() && responseAge >= 0 && responseAge <= 180 &&
+      previousPayload && previousPayload.sessionDate === sessionDate && previousAge >= 0 && previousAge <= 180;
+    markets.forEach(m => { m.sessionDate = sessionDate; if (!m.fetchedAt) m.fetchedAt = payload.fetchedAt || null; });
+    const previousMarkets = baselineAllowed && Array.isArray(previousPayload?.markets) ? previousPayload.markets : [];
     const cards = markets.map(m => {
       const prior = previousMarkets.find(x => x.symbol === m.symbol) || null;
       const a = a104AnalyseMarket(m, prior), i = a.ind;
@@ -1088,7 +1122,7 @@
           ${tile("OPTION PREMIUM", premiumLabel, premiumState, a.cePremium.confirmed || a.pePremium.confirmed ? "good" : "wait")}
         </div>
         <div class="entry-decision"><div><small>FINAL DECISION</small><strong class="${stateClass}">${a.decision}</strong></div><p>${escapeHtml(a.reason)}</p></div>
-        <div class="entry-meta"><span>Quote age: ${Number.isFinite(a.spotAge)?a.spotAge+"s":"—"}</span><span>Last completed candle age: ${Number.isFinite(Number(i.candleAgeSeconds))?i.candleAgeSeconds+"s":"—"}</span><span>VWAP: ${i.vwap==null?"Unavailable":"₹"+a104Format(i.vwap)} · ${escapeHtml(a.vwapState)}</span><span>PCR: ${a.pcr==null?"—":a.pcr.toFixed(2)}</span></div>
+        <div class="entry-meta"><span>Exchange quote age: ${Number.isFinite(a.spotAge)?a.spotAge+"s":"timestamp unavailable"}</span><span>Backend response age: ${Number.isFinite(a.workerAge)?a.workerAge+"s":"timestamp unavailable"}</span><span>Last completed candle age: ${Number.isFinite(Number(i.candleAgeSeconds))?i.candleAgeSeconds+"s":"timestamp unavailable"}</span><span>VWAP: ${i.vwap==null?"Unavailable":"₹"+a104Format(i.vwap)} · ${escapeHtml(a.vwapState)}</span><span>PCR: ${a.pcr==null?"—":a.pcr.toFixed(2)}</span></div>
         <details class="a104-diagnostics"><summary>Signal validation & data diagnostics</summary><small>
           PRICE: ${a.checks.priceBull?"PASS — above EMA20 with rising EMA":a.checks.priceBear?"PASS — below EMA20 with falling EMA":"WAIT — price/EMA direction not aligned"}<br>
           EMA20: ${a.checks.emaRising?"PASS — rising":a.checks.emaFalling?"PASS — falling":"WAIT — flat or unavailable"}<br>
@@ -1096,13 +1130,16 @@
           CANDLE: ${escapeHtml(a.candle.text)}<br>
           OPTION PREMIUM: CE ${a.cePremium.pct==null?"baseline needed":(a.cePremium.pct>=0.3?"PASS":"WAIT")+" ("+a.cePremium.pct.toFixed(2)+"%)"}; PE ${a.pePremium.pct==null?"baseline needed":(a.pePremium.pct>=0.3?"PASS":"WAIT")+" ("+a.pePremium.pct.toFixed(2)+"%)"}<br>
           DATA GATE: ${a.valid?"PASS":"BLOCKED — one or more required data-quality checks failed"}<br>
+          TIMESTAMP CHECK: backend response ${Number.isFinite(a.workerAge)?a.workerAge+" seconds old":"unavailable"}; underlying exchange quote ${Number.isFinite(a.spotAge)?a.spotAge+" seconds old":"unavailable"}. Backend fetch time is never substituted for exchange time.<br>
           Instrument: ${escapeHtml(i.diagnostic?.instrumentSymbol||"unresolved")} · Token: ${escapeHtml(String(i.diagnostic?.instrumentToken??"—"))}<br>Raw: ${Number(i.diagnostic?.rawCandleCount)||0} · Valid: ${Number(i.diagnostic?.validCandleCount)||0} · Completed: ${Number(i.diagnostic?.completedCandleCount??i.candleCount)||0} · Rejected: ${Number(i.diagnostic?.rejectedCandleCount)||0}<br>Retrieval: ${escapeHtml(i.diagnostic?.retrievalStatus||"not reported")} · Last completed: ${escapeHtml(i.diagnostic?.lastCompletedTimestamp||"—")}<br>Rejections — timestamp: ${Number(i.diagnostic?.rejectionReasons?.timestamp)||0}, OHLCV: ${Number(i.diagnostic?.rejectionReasons?.ohlcv)||0}, shape: ${Number(i.diagnostic?.rejectionReasons?.shape)||0}
         </small></details></article>`;
     }).join("");
     $("a104Markets").innerHTML = cards || "No market snapshots returned.";
     const safe = markets.length === 2 && markets.every((m) => a104AnalyseMarket(m, previousMarkets.find(x=>x.symbol===m.symbol)||null).valid);
     $("a104Status").textContent = safe ? "Live data checks passed. Each index has an independent five-point entry decision." : "DATA GATE: refresh and check each market's five entry indicators. Missing or stale data means NO TRADE.";
-    $("a104Updated").textContent = "Worker snapshot: " + (payload.fetchedAt ? new Date(payload.fetchedAt).toLocaleTimeString("en-IN") : "unknown");
+    $("a104Updated").textContent = "Backend response: " + (Number.isFinite(responseAge) ? `${Math.max(0,responseAge)} sec old` : "timestamp unavailable") +
+      " · Session: " + (isNseSessionWindow() ? "NSE regular window" : "CLOSED / reference data only") +
+      " · Premium baseline: " + (baselineAllowed ? "same-session consecutive snapshot" : "reset / waiting for first valid in-session snapshot");
   }
   async function refreshAutomaticMarkets() {
     if (autoRefreshBusy) return;
@@ -1113,7 +1150,10 @@
     try {
       const response = await fetch(settings.backend + "/api/zerodha/auto-market", {method:"GET",credentials:"omit",cache:"no-store",headers:{Accept:"application/json",Authorization:"Bearer "+sessionId}});
       const data = await readBackendJson(response,"/api/zerodha/auto-market");
-      const previous = autoLastPayload; renderAutomaticMarkets(data, previous); autoLastPayload = data;
+      const previous = autoLastPayload; renderAutomaticMarkets(data, previous);
+      // Never carry an overnight, stale or out-of-session premium baseline into a new session.
+      autoLastPayload = isNseSessionWindow() && a104Age(data.fetchedAt) >= 0 && a104Age(data.fetchedAt) <= 180
+        ? {...data, sessionDate:a104SessionDate()} : null;
     } catch (error) {
       $("a104Status").textContent = "Automatic analysis unavailable: " + error.message + ". Decision remains NO TRADE.";
     } finally { autoRefreshBusy = false; }

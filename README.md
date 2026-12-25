@@ -57,3 +57,12 @@ V9.7.2 validation hotfix: first/outside-session snapshots are not marked changed
 
 ### Deployment note
 This ZIP contains the frontend and Cloudflare Worker source. Deploy the frontend files to GitHub Pages and deploy `worker.js` separately to the existing Cloudflare Worker. Preserve the existing `KITE_SESSIONS` KV binding, `KITE_API_KEY`, `KITE_API_SECRET`, and frontend environment settings. Do not replace or expose secrets.
+
+## V10.5.3 — timestamp and session validation
+
+- Backend response timestamps are displayed separately from exchange quote timestamps; a fresh Worker response is never treated as a fresh market quote.
+- Kite timestamps accept ISO/offset-aware strings, timezone-less IST strings, and numeric epoch values. Invalid/default timestamps are rejected.
+- Intraday signal validation requires a fresh backend response, a fresh underlying exchange timestamp, fresh option-chain timestamps, and a recent completed 5-minute candle.
+- Premium confirmation is restricted to consecutive, fresh snapshots from the same NSE session date. Overnight, stale, and out-of-session baselines are discarded.
+- Outside the NSE regular session, the app labels data as reference-only and blocks intraday decisions. Exchange holidays are additionally protected by quote/candle freshness gates; the app does not claim a live exchange calendar feed.
+- Existing strategy thresholds and read-only Kite integration are unchanged.
