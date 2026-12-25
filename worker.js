@@ -1,5 +1,5 @@
 /**
- * AI Trading Assistant V10.6.2 — Cloudflare Worker
+ * AI Trading Assistant V10.6.4 — Cloudflare Worker
  * Zerodha Kite Connect: READ-ONLY endpoints only.
  *
  * Required Worker settings:
@@ -16,7 +16,7 @@
 
 const APP_CONFIG = Object.freeze({
   application: "AI Options Assistant",
-  version: "10.6.2",
+  version: "10.6.4",
   broker: "Zerodha",
   markets: ["NIFTY 50"],
   liveMarketData: "quote_snapshots",
@@ -102,20 +102,50 @@ async function getNiftyHistoricalReplay(env, accessToken, date, expiry) {
     const priorHigh=prior.length===5?Math.max(...prior.map(x=>x.high)):null;
     const priorLow=prior.length===5?Math.min(...prior.map(x=>x.low)):null;
     const closes=underlying.slice(0,i+1).map(x=>x.close);
-    const ema20=calcEma(closes,20),rsi14=calcRsi(closes,14);
+    const ema20=calcEma(closes,20),prevEma20=calcEma(closes.slice(0,-1),20),rsi14=calcRsi(closes,14);
     const breakoutUp=priorHigh!=null && bar.close>priorHigh;
     const breakoutDown=priorLow!=null && bar.close<priorLow;
-    const cePriceGate=ema20!=null && rsi14!=null && bar.close>ema20 && rsi14>55;
-    const pePriceGate=ema20!=null && rsi14!=null && bar.close<ema20 && rsi14<45;
+    const emaRising=ema20!=null&&prevEma20!=null&&ema20>prevEma20;
+    const emaFalling=ema20!=null&&prevEma20!=null&&ema20<prevEma20;
+    const priceBull=ema20!=null&&bar.close>ema20&&emaRising;
+    const priceBear=ema20!=null&&bar.close<ema20&&emaFalling;
+    const rsiBull=rsi14!=null&&rsi14>55, rsiBear=rsi14!=null&&rsi14<45;
+    const previous=underlying[i-1];
+    const touchBars=underlying.slice(Math.max(0,i-3),i);
+    const tolerance=ema20==null?0:ema20*0.0015;
+    const bullishTouch=ema20!=null&&touchBars.some(c=>c.low<=ema20+tolerance&&c.close>=ema20-tolerance);
+    const bearishTouch=ema20!=null&&touchBars.some(c=>c.high>=ema20-tolerance&&c.close<=ema20+tolerance);
+    const bullPullback=!!previous&&bullishTouch&&bar.close>bar.open&&bar.close>previous.high&&priceBull;
+    const bearPullback=!!previous&&bearishTouch&&bar.close<bar.open&&bar.close<previous.low&&priceBear;
+    const ceSetup=(breakoutUp&&priceBull&&rsiBull)||bullPullback;
+    const peSetup=(breakoutDown&&priceBear&&rsiBear)||bearPullback;
+    const ceSetupType=breakoutUp&&priceBull&&rsiBull?"BREAKOUT":bullPullback?"PULLBACK":"NONE";
+    const peSetupType=breakoutDown&&priceBear&&rsiBear?"BREAKOUT":bearPullback?"PULLBACK":"NONE";
+    const ceQualified=ceSetup&&ceRise>=3, peQualified=peSetup&&peRise>=3;
+    const avgClose=arr=>arr.length===5?arr.reduce((sum,x)=>sum+x.close,0)/5:null;
+    const ceAvgPremium=avgClose(cc),peAvgPremium=avgClose(pp);
+    const futureAt=(bars)=>underlying[i+bars]||null;
+    const outcome=(side,bars,basePremium,contracts,baseOi)=>{
+      const future=futureAt(bars);
+      const futureContracts=contracts.map((m)=>m.get(future?.timestamp)).filter(Boolean);
+      const futurePremium=avgClose(futureContracts);
+      return future?{spotPoints:Number((future.close-bar.close).toFixed(2)),directionalPoints:Number(((side==="CE"?1:-1)*(future.close-bar.close)).toFixed(2)),premiumPct:basePremium!=null&&futurePremium!=null&&basePremium>0?Number(((futurePremium-basePremium)/basePremium*100).toFixed(2)):null,completeContracts:futureContracts.length}:null;
+    };
+    const outcomes={};
+    for(const horizon of [3,6,12]){
+      outcomes[horizon]={ce:outcome("CE",horizon,ceAvgPremium,ceMaps,ceOi),pe:outcome("PE",horizon,peAvgPremium,peMaps,peOi)};
+    }
     return {timestamp:bar.timestamp,spot:bar.close,ema20,rsi14,breakoutUp,breakoutDown,
-      cePriceSetup:cePriceGate&&breakoutUp,pePriceSetup:pePriceGate&&breakoutDown,
+      cePriceSetup:ceSetup,pePriceSetup:peSetup,ceSetupType,peSetupType,
       cePremiumRising:ceRise,pePremiumRising:peRise,ceContracts:cc.length,peContracts:pp.length,
-      ceOiDelta:ceOi!=null&&prevCeOi!=null?ceOi-prevCeOi:null,peOiDelta:peOi!=null&&prevPeOi!=null?peOi-prevPeOi:null};
+      ceQualified,peQualified,ceAvgPremium,peAvgPremium,
+      ceOiDelta:ceOi!=null&&prevCeOi!=null?ceOi-prevCeOi:null,peOiDelta:peOi!=null&&prevPeOi!=null?peOi-prevPeOi:null,
+      outcomes};
   });
   return {date,expiry,atmReference:atm,atmMethod:"Nearest strike to first NIFTY 5-minute candle close; fixed five OTM contracts per side for this replay",
     contractCount:contractResults.length,underlyingCount:underlying.length,ce:ceData.map(c=>({symbol:c.symbol,strike:c.strike,candleCount:c.candles.length})),
     pe:peData.map(c=>({symbol:c.symbol,strike:c.strike,candleCount:c.candles.length})),
-    rows:rowsOut,limitations:["Fixed contract set selected from first-candle ATM; it does not roll strikes intraday.","Premium breadth counts contracts whose premium rose versus the immediately previous 5-minute candle.","OI delta is summed OI change versus the immediately previous 5-minute candle, not exchange daily ΔOI.","This is a historical rule replay, not a backtest with executable fills, slippage or option bid/ask."],fetchedAt:new Date().toISOString()};
+    rows:rowsOut,limitations:["Fixed contract set selected from first-candle ATM; it does not roll strikes intraday.","Premium breadth counts contracts whose premium rose versus the immediately previous 5-minute candle; validation requires at least 3 of 5 on the signal side.","Both five-candle breakout and EMA20 pullback/reversal setups are checked; OI is descriptive context and is not a standalone trigger.","3/6/12-candle outcomes use subsequent NIFTY close and the average close of the fixed five-contract basket; they are not executable fills and exclude bid/ask, slippage, brokerage and taxes.","Signals near the end of the session may not have a complete forward outcome window."] ,fetchedAt:new Date().toISOString()};
 }
 
 export default {

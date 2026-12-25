@@ -86,3 +86,6 @@ V10.6.2 adds the NIFTY OI + Price Action Confirmation panel. See RELEASE-NOTES-V
 A separate NIFTY Historical Replay panel is available for completed sessions. Default test values are 24 December 2026 and expiry 29 December 2026. It calls the existing Cloudflare Worker endpoint `/api/zerodha/historical-replay` using the short-lived session ID already held in browser session storage. No credentials are exposed to the frontend and no orders are placed.
 
 The replay uses the first NIFTY 5-minute candle close to select ATM, then fixes five OTM CE and five OTM PE contracts for the session. It reports aligned 5-minute premium breadth and OI changes. It is an analytical replay only, not a fill-accurate backtest.
+
+
+V10.6.4 adds historical breakout and EMA20 pullback validation, 3/6/12-candle forward outcome analysis, and staggered 15-second Kite REST polling for NIFTY/ATM and Top 5 OTM data. See RELEASE-NOTES-V10.6.4.md for limitations and deployment steps.

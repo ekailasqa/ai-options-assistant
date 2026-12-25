@@ -60,3 +60,6 @@ V10.5.1 FINAL FIVE-POINT ENTRY SCREEN — BREAKOUT + PULLBACK
 - VWAP is displayed as supplemental information only when valid positive candle volume is available; it is not required for the five-point decision.
 - Paper-trading UI is hidden. Kite remains read-only; no order placement is implemented.
 - The decision is deterministic screening, not a predictive AI model or guaranteed trading signal.
+
+
+V10.6.4 adds historical breakout and EMA20 pullback validation, 3/6/12-candle forward outcome analysis, and staggered 15-second Kite REST polling for NIFTY/ATM and Top 5 OTM data. See RELEASE-NOTES-V10.6.4.md for limitations and deployment steps.

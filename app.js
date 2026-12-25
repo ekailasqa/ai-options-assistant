@@ -500,10 +500,13 @@
   }
   function fmtMoney(value) { return value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value)) ? Number(value).toLocaleString("en-IN", {minimumFractionDigits:2, maximumFractionDigits:2}) : "Not reported"; }
   function escapeHtml(value) { return String(value).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+  let optionQuotesBusy = false;
   async function refreshOptionQuotes() {
+    if (optionQuotesBusy) return;
     const settings = readKiteSettings();
     const sessionId = sessionStorage.getItem("aiOptionsKiteSessionV8") || "";
     if (!sessionId) { $("optionChainStatus").textContent = "Connect Zerodha first to retrieve option quotes."; return; }
+    optionQuotesBusy = true;
     $("optionChainStatus").textContent = "Fetching NIFTY option quotes from Kite…";
     try {
       const response = await fetch(settings.backend + "/api/zerodha/market", {
@@ -662,6 +665,7 @@
             (changed ? " Market fields changed since the previous in-session snapshot." : " No material market-field change detected."))) +
         " Volume is disabled pending raw-data validation. ΔOI is same-session consecutive-refresh change only.";
     } catch (error) { $("optionChainStatus").textContent = "Could not load option quotes: " + error.message; }
+    finally { optionQuotesBusy = false; }
   }
 
   function connectKite() {
@@ -690,25 +694,40 @@
       const data = await readBackendJson(response,"/api/zerodha/historical-replay");
       const rows = Array.isArray(data.rows) ? data.rows : [];
       const ceSetups = rows.filter(r=>r.cePriceSetup).length, peSetups = rows.filter(r=>r.pePriceSetup).length;
+      const ceQualified = rows.filter(r=>r.ceQualified).length, peQualified = rows.filter(r=>r.peQualified).length;
+      const ceFailed = rows.filter(r=>r.ceQualified && r.outcomes?.[3]?.ce && r.outcomes[3].ce.directionalPoints <= 0).length;
+      const peFailed = rows.filter(r=>r.peQualified && r.outcomes?.[3]?.pe && r.outcomes[3].pe.directionalPoints <= 0).length;
+      const outcomeRows = rows.filter(r=>r.ceQualified || r.peQualified);
+      const completedCe = outcomeRows.filter(r=>r.ceQualified && r.outcomes?.[3]?.ce);
+      const completedPe = outcomeRows.filter(r=>r.peQualified && r.outcomes?.[3]?.pe);
+      const cePositive = completedCe.filter(r=>r.outcomes[3].ce.directionalPoints > 0).length;
+      const pePositive = completedPe.filter(r=>r.outcomes[3].pe.directionalPoints > 0).length;
+      const horizonStats = [3,6,12].map(h=>{
+        const ce=rows.filter(r=>r.ceQualified&&r.outcomes?.[h]?.ce);
+        const pe=rows.filter(r=>r.peQualified&&r.outcomes?.[h]?.pe);
+        return `${h} candles: CE ${ce.filter(r=>r.outcomes[h].ce.directionalPoints>0).length}/${ce.length} positive · PE ${pe.filter(r=>r.outcomes[h].pe.directionalPoints>0).length}/${pe.length} positive`;
+      }).join(" · ");
       const fmt = v => v == null || !Number.isFinite(Number(v)) ? "—" : Number(v).toLocaleString("en-IN",{maximumFractionDigits:2});
       const signed = v => v == null ? "—" : (Number(v)>0?"+":"")+Number(v).toLocaleString("en-IN",{maximumFractionDigits:0});
       if (summary) {
         summary.hidden = false;
-        summary.innerHTML = `<strong>Replay loaded: ${escapeHtml(data.date)} · expiry ${escapeHtml(data.expiry)}</strong><br>Underlying candles: ${fmt(data.underlyingCount)} · option contracts: ${fmt(data.contractCount)} · first-candle ATM: ${fmt(data.atmReference)}<br>CE price-action breakout setups: ${ceSetups} · PE price-action breakout setups: ${peSetups}<br><strong>CE contracts:</strong> ${data.ce.map(x=>escapeHtml(x.symbol)).join(", ")}<br><strong>PE contracts:</strong> ${data.pe.map(x=>escapeHtml(x.symbol)).join(", ")}<br><strong>Limitations:</strong><ul>${(data.limitations||[]).map(x=>`<li>${escapeHtml(x)}</li>`).join("")}</ul>`;
+        summary.innerHTML = `<strong>Replay loaded: ${escapeHtml(data.date)} · expiry ${escapeHtml(data.expiry)}</strong><br>Underlying candles: ${fmt(data.underlyingCount)} · option contracts: ${fmt(data.contractCount)} · first-candle ATM: ${fmt(data.atmReference)}<br>CE price setups: ${ceSetups} (${ceQualified} with ≥3/5 premium breadth) · PE price setups: ${peSetups} (${peQualified} with ≥3/5 breadth)<br>3-candle directional follow-through: CE ${cePositive}/${completedCe.length} · PE ${pePositive}/${completedPe.length} · Negative 3-candle follow-through: CE ${ceFailed} · PE ${peFailed}<br>Forward outcomes: ${horizonStats}<br><strong>CE contracts:</strong> ${data.ce.map(x=>escapeHtml(x.symbol)).join(", ")}<br><strong>PE contracts:</strong> ${data.pe.map(x=>escapeHtml(x.symbol)).join(", ")}<br><strong>Limitations:</strong><ul>${(data.limitations||[]).map(x=>`<li>${escapeHtml(x)}</li>`).join("")}</ul>`;
       }
       if (body) {
         body.replaceChildren();
         rows.forEach(r=>{
           const tr=document.createElement("tr");
           const time = r.timestamp ? new Date(r.timestamp).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata",hour:"2-digit",minute:"2-digit",hour12:false}) : "—";
-          const setup = r.cePriceSetup ? "CE price setup" : r.pePriceSetup ? "PE price setup" : "—";
+          const setup = r.cePriceSetup ? `CE ${r.ceSetupType}${r.ceQualified?" · VALIDATED":" · breadth wait"}` : r.pePriceSetup ? `PE ${r.peSetupType}${r.peQualified?" · VALIDATED":" · breadth wait"}` : "—";
+          const ce3=r.outcomes?.[3]?.ce, pe3=r.outcomes?.[3]?.pe;
+          const outcomeText = r.ceQualified ? (ce3?`CE ${ce3.directionalPoints>0?"+":""}${fmt(ce3.directionalPoints)} pts · ${ce3.premiumPct==null?"—":ce3.premiumPct.toFixed(2)+"%"}`:"CE pending") : r.peQualified ? (pe3?`PE ${pe3.directionalPoints>0?"+":""}${fmt(pe3.directionalPoints)} pts · ${pe3.premiumPct==null?"—":pe3.premiumPct.toFixed(2)+"%"}`:"PE pending") : "—";
           [time,fmt(r.spot),fmt(r.ema20),fmt(r.rsi14),
             r.ceContracts===5?`${r.cePremiumRising}/5`:"Partial",
             r.peContracts===5?`${r.pePremiumRising}/5`:"Partial",
-            signed(r.ceOiDelta),signed(r.peOiDelta),setup].forEach(value=>{const td=document.createElement("td");td.textContent=value;tr.append(td);});
+            signed(r.ceOiDelta),signed(r.peOiDelta),setup,outcomeText].forEach(value=>{const td=document.createElement("td");td.textContent=value;tr.append(td);});
           body.append(tr);
         });
-        if (!rows.length) body.innerHTML='<tr><td colspan="9">Kite returned no aligned replay rows.</td></tr>';
+        if (!rows.length) body.innerHTML='<tr><td colspan="10">Kite returned no aligned replay rows.</td></tr>';
       }
       if (status) status.textContent = `Historical replay complete. ${rows.length} aligned 5-minute bars. Historical only; no live signal or order was generated.`;
     } catch (error) {
@@ -1304,7 +1323,16 @@
     autoPanel();
     $("refreshNiftyOtmBtn")?.addEventListener("click", refreshNiftyOtm);
     if (sessionStorage.getItem("aiOptionsKiteSessionV8")) { refreshAutomaticMarkets(); refreshNiftyOtm(); }
-    setInterval(() => { if (sessionStorage.getItem("aiOptionsKiteSessionV8") && isNseSessionWindow()) { refreshAutomaticMarkets(); refreshNiftyOtm(); } }, 60000);
+    // Polling is deliberately staggered: NIFTY/ATM analysis, full displayed
+    // option chain and Top 5 OTM basket each refresh every 15s on separate
+    // 5-second offsets. This avoids simultaneous bursts. Signal logic is
+    // recalculated after each fresh response; this is not a 5s market feed.
+    if (!window.__v1064PollingStarted) {
+      window.__v1064PollingStarted = true;
+      setInterval(() => { if (sessionStorage.getItem("aiOptionsKiteSessionV8") && isNseSessionWindow()) refreshAutomaticMarkets(); }, 15000);
+      setTimeout(() => setInterval(() => { if (sessionStorage.getItem("aiOptionsKiteSessionV8") && isNseSessionWindow()) refreshOptionQuotes(); }, 15000), 5000);
+      setTimeout(() => setInterval(() => { if (sessionStorage.getItem("aiOptionsKiteSessionV8") && isNseSessionWindow()) refreshNiftyOtm(); }, 15000), 10000);
+    }
   }
 
   // V9: transparent, deterministic confluence scoring. External-source readings are user-entered.
