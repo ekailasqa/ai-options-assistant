@@ -45,3 +45,15 @@ V9.7.1 hotfix: backend JSON diagnostics, Kite timestamp normalization and same-s
 
 
 V9.7.2 validation hotfix: first/outside-session snapshots are not marked changed; exchange timestamp is shown in IST; service-worker cache refreshed.
+
+
+## V10.5.2 validation improvements
+- Expanded signal diagnostics for each of the five entry checks and the overall data gate.
+- RSI confirmation follows the configured thresholds: CE above 55; PE below 45.
+- VWAP remains supplementary and is displayed only when valid intraday volume is available; it does not independently create a trade signal.
+- Candle and option-chain freshness/quality checks continue to block a signal when required data is missing or stale.
+- CE/PE premium confirmation requires a subsequent snapshot of the same strike; the first snapshot establishes the baseline.
+- The frontend remains read-only and does not submit orders.
+
+### Deployment note
+This ZIP contains the frontend and Cloudflare Worker source. Deploy the frontend files to GitHub Pages and deploy `worker.js` separately to the existing Cloudflare Worker. Preserve the existing `KITE_SESSIONS` KV binding, `KITE_API_KEY`, `KITE_API_SECRET`, and frontend environment settings. Do not replace or expose secrets.

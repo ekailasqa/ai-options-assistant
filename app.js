@@ -930,7 +930,7 @@
 
 
   // V10.5.1: five-point entry dashboard with breakout + EMA20 pullback setups.
-  // The Worker retrieves Kite historical candles; all decisions remain paper-only.
+  // The Worker retrieves Kite historical candles; this screen is read-only and never places orders.
   let autoRefreshBusy = false;
   let autoLastPayload = null;
   function autoPanel() {
@@ -1041,8 +1041,8 @@
     const emaFalling = ema < previousEma;
     const priceBull = spot > ema && emaRising;
     const priceBear = spot < ema && emaFalling;
-    const rsiBull = rsi >= 55 && rsi <= 70;
-    const rsiBear = rsi >= 30 && rsi <= 45;
+    const rsiBull = rsi > 55;
+    const rsiBear = rsi < 45;
     const ceConfirmed = baseValid && priceBull && rsiBull && candle.side === "BULL" && cePremium.confirmed;
     const peConfirmed = baseValid && priceBear && rsiBear && candle.side === "BEAR" && pePremium.confirmed;
     let decision = "NO TRADE", reason = "Wait for all five checks to align on a completed 5-minute candle.";
@@ -1057,7 +1057,10 @@
     else if (candle.side !== "BULL" && candle.side !== "BEAR") reason = "Neither a 5-candle breakout/breakdown nor a confirmed EMA20 pullback reversal has occurred.";
     else if ((priceBull && !rsiBull) || (priceBear && !rsiBear)) reason = "RSI momentum does not confirm the price trend.";
     else reason = "Price and EMA direction, RSI, candle structure and option premium are not aligned.";
-    return {decision,reason,pcr,coverage,stale,spotAge,valid:baseValid,ind,candle,cePremium,pePremium,
+    const vwap = Number(ind.vwap);
+    const vwapAvailable = ind.vwap != null && Number.isFinite(vwap) && vwap > 0;
+    const vwapState = !vwapAvailable ? "Unavailable — valid volume not supplied" : spot > vwap ? "Spot above VWAP" : spot < vwap ? "Spot below VWAP" : "Spot at VWAP";
+    return {decision,reason,pcr,coverage,stale,spotAge,valid:baseValid,ind,candle,cePremium,pePremium,vwapState,
       checks:{priceBull,priceBear,emaRising,emaFalling,rsiBull,rsiBear,ceConfirmed,peConfirmed}};
   }
   function renderAutomaticMarkets(payload, previousPayload) {
@@ -1085,8 +1088,16 @@
           ${tile("OPTION PREMIUM", premiumLabel, premiumState, a.cePremium.confirmed || a.pePremium.confirmed ? "good" : "wait")}
         </div>
         <div class="entry-decision"><div><small>FINAL DECISION</small><strong class="${stateClass}">${a.decision}</strong></div><p>${escapeHtml(a.reason)}</p></div>
-        <div class="entry-meta"><span>Quote age: ${Number.isFinite(a.spotAge)?a.spotAge+"s":"—"}</span><span>Last completed candle age: ${Number.isFinite(Number(i.candleAgeSeconds))?i.candleAgeSeconds+"s":"—"}</span><span>VWAP: ${i.vwap==null?"Unavailable":"₹"+a104Format(i.vwap)}</span><span>PCR: ${a.pcr==null?"—":a.pcr.toFixed(2)}</span></div>
-        <details class="a104-diagnostics"><summary>Data diagnostics</summary><small>Instrument: ${escapeHtml(i.diagnostic?.instrumentSymbol||"unresolved")} · Token: ${escapeHtml(String(i.diagnostic?.instrumentToken??"—"))}<br>Raw: ${Number(i.diagnostic?.rawCandleCount)||0} · Valid: ${Number(i.diagnostic?.validCandleCount)||0} · Completed: ${Number(i.diagnostic?.completedCandleCount??i.candleCount)||0} · Rejected: ${Number(i.diagnostic?.rejectedCandleCount)||0}<br>Retrieval: ${escapeHtml(i.diagnostic?.retrievalStatus||"not reported")} · Last completed: ${escapeHtml(i.diagnostic?.lastCompletedTimestamp||"—")}<br>Rejections — timestamp: ${Number(i.diagnostic?.rejectionReasons?.timestamp)||0}, OHLCV: ${Number(i.diagnostic?.rejectionReasons?.ohlcv)||0}, shape: ${Number(i.diagnostic?.rejectionReasons?.shape)||0}</small></details></article>`;
+        <div class="entry-meta"><span>Quote age: ${Number.isFinite(a.spotAge)?a.spotAge+"s":"—"}</span><span>Last completed candle age: ${Number.isFinite(Number(i.candleAgeSeconds))?i.candleAgeSeconds+"s":"—"}</span><span>VWAP: ${i.vwap==null?"Unavailable":"₹"+a104Format(i.vwap)} · ${escapeHtml(a.vwapState)}</span><span>PCR: ${a.pcr==null?"—":a.pcr.toFixed(2)}</span></div>
+        <details class="a104-diagnostics"><summary>Signal validation & data diagnostics</summary><small>
+          PRICE: ${a.checks.priceBull?"PASS — above EMA20 with rising EMA":a.checks.priceBear?"PASS — below EMA20 with falling EMA":"WAIT — price/EMA direction not aligned"}<br>
+          EMA20: ${a.checks.emaRising?"PASS — rising":a.checks.emaFalling?"PASS — falling":"WAIT — flat or unavailable"}<br>
+          RSI14: ${a.checks.rsiBull?"PASS — bullish (>55)":a.checks.rsiBear?"PASS — bearish (<45)":"WAIT — neutral (45–55)"}<br>
+          CANDLE: ${escapeHtml(a.candle.text)}<br>
+          OPTION PREMIUM: CE ${a.cePremium.pct==null?"baseline needed":(a.cePremium.pct>=0.3?"PASS":"WAIT")+" ("+a.cePremium.pct.toFixed(2)+"%)"}; PE ${a.pePremium.pct==null?"baseline needed":(a.pePremium.pct>=0.3?"PASS":"WAIT")+" ("+a.pePremium.pct.toFixed(2)+"%)"}<br>
+          DATA GATE: ${a.valid?"PASS":"BLOCKED — one or more required data-quality checks failed"}<br>
+          Instrument: ${escapeHtml(i.diagnostic?.instrumentSymbol||"unresolved")} · Token: ${escapeHtml(String(i.diagnostic?.instrumentToken??"—"))}<br>Raw: ${Number(i.diagnostic?.rawCandleCount)||0} · Valid: ${Number(i.diagnostic?.validCandleCount)||0} · Completed: ${Number(i.diagnostic?.completedCandleCount??i.candleCount)||0} · Rejected: ${Number(i.diagnostic?.rejectedCandleCount)||0}<br>Retrieval: ${escapeHtml(i.diagnostic?.retrievalStatus||"not reported")} · Last completed: ${escapeHtml(i.diagnostic?.lastCompletedTimestamp||"—")}<br>Rejections — timestamp: ${Number(i.diagnostic?.rejectionReasons?.timestamp)||0}, OHLCV: ${Number(i.diagnostic?.rejectionReasons?.ohlcv)||0}, shape: ${Number(i.diagnostic?.rejectionReasons?.shape)||0}
+        </small></details></article>`;
     }).join("");
     $("a104Markets").innerHTML = cards || "No market snapshots returned.";
     const safe = markets.length === 2 && markets.every((m) => a104AnalyseMarket(m, previousMarkets.find(x=>x.symbol===m.symbol)||null).valid);
