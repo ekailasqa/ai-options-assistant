@@ -1,0 +1,16 @@
+AI Options Assistant V10.5.7 — Directional setup visibility
+
+Change:
+- When live data passes the existing data-quality gate and the four underlying-market
+  checks align (price/EMA direction, RSI, and completed 5-minute candle), the dashboard
+  now displays CE SETUP — WAIT FOR PREMIUM or PE SETUP — WAIT FOR PREMIUM.
+- This is a monitoring state, not a BUY instruction.
+- BUY/CE BIAS or PE BIAS confirmation remains gated by same-strike, same-expiry option
+  premium rising at least 0.3% across two fresh snapshots from the same NSE session.
+- If market data is stale, exchange is closed, candles are stale, or underlying checks
+  do not align, the result remains NO TRADE.
+- Existing strategy thresholds and Zerodha read-only behaviour are unchanged.
+
+Validation:
+- JavaScript syntax checks and ZIP integrity checked.
+- Live Kite/NSE-session behaviour has not yet been tested.

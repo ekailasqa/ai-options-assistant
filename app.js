@@ -1081,8 +1081,13 @@
     const priceBear = spot < ema && emaFalling;
     const rsiBull = rsi > 55;
     const rsiBear = rsi < 45;
-    const ceConfirmed = baseValid && priceBull && rsiBull && candle.side === "BULL" && cePremium.confirmed;
-    const peConfirmed = baseValid && priceBear && rsiBear && candle.side === "BEAR" && pePremium.confirmed;
+    // Surface a directional setup when the four underlying checks align,
+    // while keeping premium confirmation as a separate mandatory entry gate.
+    // Setup states are WAIT states, never BUY instructions.
+    const ceSetup = baseValid && priceBull && rsiBull && candle.side === "BULL";
+    const peSetup = baseValid && priceBear && rsiBear && candle.side === "BEAR";
+    const ceConfirmed = ceSetup && cePremium.confirmed;
+    const peConfirmed = peSetup && pePremium.confirmed;
     let decision = "NO TRADE", reason = "Wait for all five checks to align on a completed 5-minute candle.";
     if (!session) reason = "NSE regular session is closed.";
     else if (workerAge < 0 || workerAge > 180 || !Number.isFinite(workerAge)) reason = "Backend response timestamp is invalid or stale; backend refresh time is not exchange quote time.";
@@ -1093,7 +1098,9 @@
     else if (!ind.valid) reason = "Indicator history is insufficient.";
     else if (ceConfirmed) { decision = "CE BIAS"; reason = `${candle.setup === "PULLBACK" ? "EMA20 pullback reversal" : "5-candle breakout"} confirmed with price above rising EMA20, RSI bullish and same-strike ATM CE premium rising at least 0.3%.`; }
     else if (peConfirmed) { decision = "PE BIAS"; reason = `${candle.setup === "PULLBACK" ? "EMA20 pullback rejection" : "5-candle breakdown"} confirmed with price below falling EMA20, RSI bearish and same-strike ATM PE premium rising at least 0.3%.`; }
-    else if (!cePremium.confirmed && !pePremium.confirmed) reason = "Option-premium confirmation is not available yet. Refresh again after a new quote snapshot; the first refresh establishes the baseline.";
+    else if (ceSetup) { decision = "CE SETUP — WAIT FOR PREMIUM"; reason = `${candle.setup === "PULLBACK" ? "EMA20 pullback reversal" : "5-candle breakout"} and four underlying bullish checks are aligned. Wait for same-strike ATM CE premium to rise at least 0.3% across two fresh in-session snapshots. Entry is not confirmed.`; }
+    else if (peSetup) { decision = "PE SETUP — WAIT FOR PREMIUM"; reason = `${candle.setup === "PULLBACK" ? "EMA20 pullback rejection" : "5-candle breakdown"} and four underlying bearish checks are aligned. Wait for same-strike ATM PE premium to rise at least 0.3% across two fresh in-session snapshots. Entry is not confirmed.`; }
+    else if (!cePremium.confirmed && !pePremium.confirmed) reason = "Option-premium confirmation is not available yet, and the four underlying checks are not fully aligned. First refresh establishes the baseline.";
     else if (candle.side !== "BULL" && candle.side !== "BEAR") reason = "Neither a 5-candle breakout/breakdown nor a confirmed EMA20 pullback reversal has occurred.";
     else if ((priceBull && !rsiBull) || (priceBear && !rsiBear)) reason = "RSI momentum does not confirm the price trend.";
     else reason = "Price and EMA direction, RSI, candle structure and option premium are not aligned.";
@@ -1101,7 +1108,7 @@
     const vwapAvailable = ind.vwap != null && Number.isFinite(vwap) && vwap > 0;
     const vwapState = !vwapAvailable ? "Unavailable — valid volume not supplied" : spot > vwap ? "Spot above VWAP" : spot < vwap ? "Spot below VWAP" : "Spot at VWAP";
     return {decision,reason,pcr,coverage,stale,spotAge,marketQuoteAge,quoteTimestampSpread,workerAge,candleAge,candleSpotGap,candleTimestampValid,valid:baseValid,ind,candle,cePremium,pePremium,vwapState,
-      checks:{priceBull,priceBear,emaRising,emaFalling,rsiBull,rsiBear,ceConfirmed,peConfirmed}};
+      checks:{priceBull,priceBear,emaRising,emaFalling,rsiBull,rsiBear,ceSetup,peSetup,ceConfirmed,peConfirmed}};
   }
   function renderAutomaticMarkets(payload, previousPayload) {
     const markets = Array.isArray(payload.markets) ? payload.markets : [];
@@ -1122,8 +1129,8 @@
       const emaState = a.checks.emaRising ? "Rising" : a.checks.emaFalling ? "Falling" : "Flat / unavailable";
       const rsiState = a.checks.rsiBull ? "Bullish momentum" : a.checks.rsiBear ? "Bearish momentum" : "Neutral / extreme";
       const candleState = a.candle.text;
-      const premiumState = a.cePremium.confirmed ? `Same-strike CE +${a.cePremium.pct.toFixed(2)}%` : a.pePremium.confirmed ? `Same-strike PE +${a.pePremium.pct.toFixed(2)}%` : (a.cePremium.pct == null && a.pePremium.pct == null) ? "Waiting for second snapshot / same-strike baseline" : "No premium confirmation";
-      const stateClass = a.decision === "CE BIAS" ? "bull" : a.decision === "PE BIAS" ? "bear" : "neutral";
+      const premiumState = a.cePremium.confirmed ? `Same-strike CE +${a.cePremium.pct.toFixed(2)}%` : a.pePremium.confirmed ? `Same-strike PE +${a.pePremium.pct.toFixed(2)}%` : a.checks.ceSetup ? "CE setup ready — waiting for premium" : a.checks.peSetup ? "PE setup ready — waiting for premium" : (a.cePremium.pct == null && a.pePremium.pct == null) ? "Waiting for second snapshot / same-strike baseline" : "No premium confirmation";
+      const stateClass = (a.decision === "CE BIAS" || a.decision.startsWith("CE SETUP")) ? "bull" : (a.decision === "PE BIAS" || a.decision.startsWith("PE SETUP")) ? "bear" : "neutral";
       const tile = (name, value, hint, status) => `<div class="entry-tile"><span>${name}</span><strong>${value}</strong><small>${escapeHtml(hint)}</small><em class="${a.valid ? status : "wait"}">${!a.valid ? "HISTORICAL ONLY" : status === "good" ? "CONFIRMED" : status === "bad" ? "NOT CONFIRMED" : "WAITING"}</em></div>`;
       return `<article class="a104-card entry-card"><div class="entry-card-head"><div><h3>${title}</h3><small>Spot ₹${a104Format(m.spot)} · ATM ${escapeHtml(String(m.atmStrike??"—"))} · ${escapeHtml(m.expiry||"—")}</small></div><span class="decision-pill ${stateClass}">${a.decision}</span></div>
         <div class="entry-tiles">
@@ -1141,6 +1148,7 @@
           RSI14: ${!a.valid?"HISTORICAL ONLY — ":""}${a.checks.rsiBull?"PASS — bullish (>55)":a.checks.rsiBear?"PASS — bearish (<45)":"WAIT — neutral (45–55)"}<br>
           CANDLE: ${!a.valid?"HISTORICAL ONLY — ":""}${escapeHtml(a.candle.text)}<br>
           OPTION PREMIUM: ${!a.valid?"LIVE CONFIRMATION BLOCKED — ":""}CE ${a.cePremium.pct==null?"baseline needed":(a.cePremium.pct>=0.3?"PASS":"WAIT")+" ("+a.cePremium.pct.toFixed(2)+"%)"}; PE ${a.pePremium.pct==null?"baseline needed":(a.pePremium.pct>=0.3?"PASS":"WAIT")+" ("+a.pePremium.pct.toFixed(2)+"%)"}<br>
+          UNDERLYING SETUP: ${a.checks.ceSetup?"CE SETUP — four underlying checks aligned; premium confirmation pending":a.checks.peSetup?"PE SETUP — four underlying checks aligned; premium confirmation pending":"No complete four-check directional setup"}<br>
           DATA GATE: ${a.valid?"PASS":"BLOCKED — one or more required data-quality checks failed"}<br>
           TIMESTAMP CHECK: automatic-market backend response ${Number.isFinite(a.workerAge)?a.workerAge+" seconds old":"unavailable"}; oldest spot/option quote in this ${title} automatic snapshot ${Number.isFinite(a.marketQuoteAge)?a.marketQuoteAge+" seconds old":"unavailable"}; option timestamp spread ${Number.isFinite(a.quoteTimestampSpread)?a.quoteTimestampSpread+" seconds":"unavailable"}; this is a separate API snapshot from the option-chain panel; its PCR and oldest timestamp use this market's ATM ±₹500 strike set, while the displayed-chain panel uses ±₹250. These aggregates are not expected to match. Candle timestamp ${escapeHtml(i.lastCandleCompletedAt||"missing")} (${Number.isFinite(a.candleAge)?a.candleAge+" seconds old":"age unavailable"}); candle/spot gap ${Number.isFinite(a.candleSpotGap)?a.candleSpotGap+" seconds":"unavailable"}. Backend fetch time is never substituted for exchange time.<br>
           Instrument: ${escapeHtml(i.diagnostic?.instrumentSymbol||"unresolved")} · Token: ${escapeHtml(String(i.diagnostic?.instrumentToken??"—"))}<br>Raw: ${Number(i.diagnostic?.rawCandleCount)||0} · Valid: ${Number(i.diagnostic?.validCandleCount)||0} · Completed: ${Number(i.diagnostic?.completedCandleCount??i.candleCount)||0} · Rejected: ${Number(i.diagnostic?.rejectedCandleCount)||0}<br>Retrieval: ${escapeHtml(i.diagnostic?.retrievalStatus||"not reported")} · Last completed: ${escapeHtml(i.diagnostic?.lastCompletedTimestamp||"—")}<br>Rejections — timestamp: ${Number(i.diagnostic?.rejectionReasons?.timestamp)||0}, OHLCV: ${Number(i.diagnostic?.rejectionReasons?.ohlcv)||0}, shape: ${Number(i.diagnostic?.rejectionReasons?.shape)||0}

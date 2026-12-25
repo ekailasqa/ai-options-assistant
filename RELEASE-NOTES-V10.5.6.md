@@ -1,4 +1,4 @@
-# AI Options Assistant V10.5.6 — Consolidated diagnostics release
+# AI Options Assistant V10.5.7 — Consolidated diagnostics release
 
 This release consolidates the remaining timestamp and PCR-display clarifications against the supplied V10.5.5 source.
 
