@@ -671,6 +671,54 @@
     const url = settings.backend + "/auth/zerodha/login?api_key=" + encodeURIComponent(settings.apiKey) + "&mode=read_only";
     window.location.assign(url);
   }
+
+  async function runHistoricalReplay() {
+    const status = $("historicalReplayStatus"), summary = $("historicalReplaySummary"), body = $("historicalReplayBody");
+    const sessionId = sessionStorage.getItem("aiOptionsKiteSessionV8") || "";
+    if (!sessionId) { if(status) status.textContent = "Connect Zerodha read-only first. No historical data requested."; return; }
+    const date = $("replayDate")?.value || "", expiry = $("replayExpiry")?.value || "";
+    if (!date || !expiry || expiry < date) { if(status) status.textContent = "Choose a market date and an expiry on or after that date."; return; }
+    const settings = readKiteSettings();
+    if (!settings?.backend) { if(status) status.textContent = "Secure Cloudflare Worker URL is missing."; return; }
+    const button = $("runHistoricalReplayBtn");
+    if (button) { button.disabled = true; button.textContent = "Loading historical candles…"; }
+    if (status) status.textContent = "Fetching NIFTY and ten option-contract 5-minute histories from Kite. This may take a little time…";
+    if (summary) summary.hidden = true;
+    try {
+      const url = settings.backend + "/api/zerodha/historical-replay?date=" + encodeURIComponent(date) + "&expiry=" + encodeURIComponent(expiry);
+      const response = await fetch(url,{method:"GET",credentials:"omit",cache:"no-store",headers:{Accept:"application/json",Authorization:"Bearer "+sessionId}});
+      const data = await readBackendJson(response,"/api/zerodha/historical-replay");
+      const rows = Array.isArray(data.rows) ? data.rows : [];
+      const ceSetups = rows.filter(r=>r.cePriceSetup).length, peSetups = rows.filter(r=>r.pePriceSetup).length;
+      const fmt = v => v == null || !Number.isFinite(Number(v)) ? "—" : Number(v).toLocaleString("en-IN",{maximumFractionDigits:2});
+      const signed = v => v == null ? "—" : (Number(v)>0?"+":"")+Number(v).toLocaleString("en-IN",{maximumFractionDigits:0});
+      if (summary) {
+        summary.hidden = false;
+        summary.innerHTML = `<strong>Replay loaded: ${escapeHtml(data.date)} · expiry ${escapeHtml(data.expiry)}</strong><br>Underlying candles: ${fmt(data.underlyingCount)} · option contracts: ${fmt(data.contractCount)} · first-candle ATM: ${fmt(data.atmReference)}<br>CE price-action breakout setups: ${ceSetups} · PE price-action breakout setups: ${peSetups}<br><strong>CE contracts:</strong> ${data.ce.map(x=>escapeHtml(x.symbol)).join(", ")}<br><strong>PE contracts:</strong> ${data.pe.map(x=>escapeHtml(x.symbol)).join(", ")}<br><strong>Limitations:</strong><ul>${(data.limitations||[]).map(x=>`<li>${escapeHtml(x)}</li>`).join("")}</ul>`;
+      }
+      if (body) {
+        body.replaceChildren();
+        rows.forEach(r=>{
+          const tr=document.createElement("tr");
+          const time = r.timestamp ? new Date(r.timestamp).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata",hour:"2-digit",minute:"2-digit",hour12:false}) : "—";
+          const setup = r.cePriceSetup ? "CE price setup" : r.pePriceSetup ? "PE price setup" : "—";
+          [time,fmt(r.spot),fmt(r.ema20),fmt(r.rsi14),
+            r.ceContracts===5?`${r.cePremiumRising}/5`:"Partial",
+            r.peContracts===5?`${r.pePremiumRising}/5`:"Partial",
+            signed(r.ceOiDelta),signed(r.peOiDelta),setup].forEach(value=>{const td=document.createElement("td");td.textContent=value;tr.append(td);});
+          body.append(tr);
+        });
+        if (!rows.length) body.innerHTML='<tr><td colspan="9">Kite returned no aligned replay rows.</td></tr>';
+      }
+      if (status) status.textContent = `Historical replay complete. ${rows.length} aligned 5-minute bars. Historical only; no live signal or order was generated.`;
+    } catch (error) {
+      if (status) status.textContent = "Historical replay failed: " + (error?.message || error) + ". Check Kite historical access, contract expiry availability and Worker deployment.";
+      if (body) body.innerHTML='<tr><td colspan="9">Replay unavailable. No values have been inferred.</td></tr>';
+    } finally {
+      if (button) { button.disabled = false; button.textContent = "Run historical replay"; }
+    }
+  }
+
   function initKite() {
     // Cloudflare Worker returns the short-lived opaque session ID in the URL fragment.
     // Store it only in sessionStorage; never put the Kite access token in the browser.
@@ -686,6 +734,7 @@
     $("kiteConnectBtn")?.addEventListener("click", connectKite);
     $("kiteCheckBtn")?.addEventListener("click", checkKiteConnection);
     $("refreshOptionsBtn")?.addEventListener("click", refreshOptionQuotes);
+    $("runHistoricalReplayBtn")?.addEventListener("click", runHistoricalReplay);
     $("kiteDisconnectBtn")?.addEventListener("click", () => {
       localStorage.removeItem(KITE_SETTINGS_KEY);
       sessionStorage.removeItem("aiOptionsKiteSessionV8");

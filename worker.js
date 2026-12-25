@@ -33,6 +33,91 @@ const KITE_LOGIN = "https://kite.zerodha.com/connect/login?v=3";
 const STATE_COOKIE = "kite_oauth_state";
 const SESSION_TTL = 60 * 60 * 24;
 
+
+async function getNiftyHistoricalReplay(env, accessToken, date, expiry) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("Date must use YYYY-MM-DD.");
+  if (date >= new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date())) {
+    throw new Error("Choose a completed historical trading date.");
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(expiry) || expiry < date) throw new Error("Expiry must be on or after the selected historical date.");
+
+  const cacheKey = "instrument-master:NFO:all:v3";
+  let rows;
+  const cached = await env.KITE_SESSIONS.get(cacheKey);
+  if (cached) { try { rows = JSON.parse(cached); } catch { rows = null; } }
+  if (!Array.isArray(rows) || !rows.length) {
+    const response = await fetch(`${KITE_API}/instruments/NFO`, {headers:{"X-Kite-Version":"3","Authorization":`token ${env.KITE_API_KEY}:${accessToken}`}});
+    if (!response.ok) throw new Error(`NFO instrument master failed (HTTP ${response.status}).`);
+    rows = parseKiteCsv(await response.text()).filter(r=>r.segment==="NFO-OPT" && r.exchange==="NFO" && (r.instrument_type==="CE"||r.instrument_type==="PE"));
+    await env.KITE_SESSIONS.put(cacheKey,JSON.stringify(rows),{expirationTtl:86400});
+  }
+  const contracts = rows.filter(r=>String(r.tradingsymbol||"").startsWith("NIFTY") && r.expiry===expiry);
+  if (!contracts.length) throw new Error(`No NIFTY option contracts for expiry ${expiry} in Kite instrument master. Historical replay cannot proceed with guessed tokens.`);
+
+  const index = await getIndexInstrumentToken(env, accessToken, "NIFTY 50");
+  const stamp = `${date} 09:15:00`, end = `${date} 15:30:00`;
+  const q = new URLSearchParams({from:stamp,to:end,oi:"1"});
+  const indexResult = await kiteGet(`/instruments/historical/${index.token}/5minute?${q.toString()}`,env,accessToken);
+  const indexRows = indexResult.data?.candles;
+  if (!Array.isArray(indexRows) || indexRows.length < 20) throw new Error(`Insufficient NIFTY 5-minute candles for ${date}. Kite returned ${indexRows?.length||0}.`);
+
+  const underlying = indexRows.map(r=>({timestamp:normalizeKiteTimestamp(r[0]),open:Number(r[1]),high:Number(r[2]),low:Number(r[3]),close:Number(r[4]),volume:Number(r[5]||0)}))
+    .filter(c=>c.timestamp && [c.open,c.high,c.low,c.close].every(Number.isFinite)).sort((a,b)=>Date.parse(a.timestamp)-Date.parse(b.timestamp));
+  const firstSpot = underlying[0]?.close;
+  const strikes = [...new Set(contracts.map(r=>Number(r.strike)).filter(Number.isFinite))].sort((a,b)=>a-b);
+  const atm = strikes.reduce((best,v)=>Math.abs(v-firstSpot)<Math.abs(best-firstSpot)?v:best,strikes[0]);
+  const ce = contracts.filter(r=>r.instrument_type==="CE" && Number(r.strike)>atm).sort((a,b)=>Number(a.strike)-Number(b.strike)).slice(0,5);
+  const pe = contracts.filter(r=>r.instrument_type==="PE" && Number(r.strike)<atm).sort((a,b)=>Number(b.strike)-Number(a.strike)).slice(0,5);
+  if (ce.length!==5 || pe.length!==5) throw new Error(`Historical expiry ${expiry} does not contain five OTM contracts per side around first-candle ATM ${atm}.`);
+
+  const fetchContract = async instrument => {
+    const params = new URLSearchParams({from:stamp,to:end,oi:"1"});
+    const result = await kiteGet(`/instruments/historical/${instrument.instrument_token}/5minute?${params.toString()}`,env,accessToken);
+    const candles = result.data?.candles;
+    if (!Array.isArray(candles)) throw new Error(`No historical candles returned for ${instrument.tradingsymbol}.`);
+    return {symbol:instrument.tradingsymbol,strike:Number(instrument.strike),type:instrument.instrument_type,candles:candles.map(r=>({
+      timestamp:normalizeKiteTimestamp(r[0]),open:Number(r[1]),high:Number(r[2]),low:Number(r[3]),close:Number(r[4]),volume:Number(r[5]||0),oi:r[6]==null?null:Number(r[6])
+    })).filter(c=>c.timestamp && Number.isFinite(c.close))};
+  };
+  const selected=[...ce,...pe];
+  const contractResults=[];
+  for(let i=0;i<selected.length;i+=3) contractResults.push(...await Promise.all(selected.slice(i,i+3).map(fetchContract)));
+  const bySymbol=new Map(contractResults.map(c=>[c.symbol,c]));
+  const aligned=(type)=>selected.filter(x=>x.instrument_type===type).map(x=>bySymbol.get(x.tradingsymbol));
+  const ceData=aligned("CE"), peData=aligned("PE");
+  const mapByTime=arr=>new Map(arr.map(c=>[c.timestamp,c]));
+  const ceMaps=ceData.map(c=>mapByTime(c.candles)), peMaps=peData.map(c=>mapByTime(c.candles));
+  const rowsOut=underlying.map((bar,i)=>{
+    const getValues=maps=>maps.map(m=>m.get(bar.timestamp)).filter(Boolean);
+    const cc=getValues(ceMaps), pp=getValues(peMaps);
+    const prev= i>0 ? underlying[i-1] : null;
+    const cePairs=ceMaps.map(m=>({current:m.get(bar.timestamp),previous:prev?m.get(prev.timestamp):null}));
+    const pePairs=peMaps.map(m=>({current:m.get(bar.timestamp),previous:prev?m.get(prev.timestamp):null}));
+    const ceRise=cePairs.filter(x=>x.current&&x.previous&&x.current.close>x.previous.close).length;
+    const peRise=pePairs.filter(x=>x.current&&x.previous&&x.current.close>x.previous.close).length;
+    const sumOi=a=>a.length===5&&a.every(x=>x&&Number.isFinite(x.oi))?a.reduce((s,x)=>s+x.oi,0):null;
+    const ceOi=sumOi(cePairs.map(x=>x.current)),peOi=sumOi(pePairs.map(x=>x.current));
+    const prevCeOi=sumOi(cePairs.map(x=>x.previous)),prevPeOi=sumOi(pePairs.map(x=>x.previous));
+    const prior=underlying.slice(Math.max(0,i-5),i);
+    const priorHigh=prior.length===5?Math.max(...prior.map(x=>x.high)):null;
+    const priorLow=prior.length===5?Math.min(...prior.map(x=>x.low)):null;
+    const closes=underlying.slice(0,i+1).map(x=>x.close);
+    const ema20=calcEma(closes,20),rsi14=calcRsi(closes,14);
+    const breakoutUp=priorHigh!=null && bar.close>priorHigh;
+    const breakoutDown=priorLow!=null && bar.close<priorLow;
+    const cePriceGate=ema20!=null && rsi14!=null && bar.close>ema20 && rsi14>55;
+    const pePriceGate=ema20!=null && rsi14!=null && bar.close<ema20 && rsi14<45;
+    return {timestamp:bar.timestamp,spot:bar.close,ema20,rsi14,breakoutUp,breakoutDown,
+      cePriceSetup:cePriceGate&&breakoutUp,pePriceSetup:pePriceGate&&breakoutDown,
+      cePremiumRising:ceRise,pePremiumRising:peRise,ceContracts:cc.length,peContracts:pp.length,
+      ceOiDelta:ceOi!=null&&prevCeOi!=null?ceOi-prevCeOi:null,peOiDelta:peOi!=null&&prevPeOi!=null?peOi-prevPeOi:null};
+  });
+  return {date,expiry,atmReference:atm,atmMethod:"Nearest strike to first NIFTY 5-minute candle close; fixed five OTM contracts per side for this replay",
+    contractCount:contractResults.length,underlyingCount:underlying.length,ce:ceData.map(c=>({symbol:c.symbol,strike:c.strike,candleCount:c.candles.length})),
+    pe:peData.map(c=>({symbol:c.symbol,strike:c.strike,candleCount:c.candles.length})),
+    rows:rowsOut,limitations:["Fixed contract set selected from first-candle ATM; it does not roll strikes intraday.","Premium breadth counts contracts whose premium rose versus the immediately previous 5-minute candle.","OI delta is summed OI change versus the immediately previous 5-minute candle, not exchange daily ΔOI.","This is a historical rule replay, not a backtest with executable fills, slippage or option bid/ask."],fetchedAt:new Date().toISOString()};
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -59,6 +144,7 @@ export default {
             "/api/zerodha/market",
             "/api/zerodha/auto-market",
             "/api/zerodha/nifty-otm",
+            "/api/zerodha/historical-replay",
             "/api/zerodha/session"
           ]
         }, 200, origin, allowedOrigin);
@@ -136,6 +222,15 @@ export default {
         if (!session) return json({ connected: false, error: "Please connect Zerodha again." }, 401, origin, allowedOrigin);
         const result = await getNiftyTopFiveOtm(env, session.accessToken);
         return json({ connected: true, mode: "read_only_nifty_top5_otm", ...result }, 200, origin, allowedOrigin);
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/zerodha/historical-replay") {
+        const session = await getSession(request, env);
+        if (!session) return json({connected:false,error:"Please connect Zerodha again."},401,origin,allowedOrigin);
+        const date = url.searchParams.get("date") || "";
+        const expiry = url.searchParams.get("expiry") || "";
+        const result = await getNiftyHistoricalReplay(env,session.accessToken,date,expiry);
+        return json({connected:true,mode:"read_only_historical_replay",...result},200,origin,allowedOrigin);
       }
 
       if (request.method === "DELETE" && url.pathname === "/api/zerodha/session") {
