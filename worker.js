@@ -336,9 +336,12 @@ async function getNiftyOptionSnapshot(env, accessToken) {
     return { strike: Number(r.strike), type: r.instrument_type, symbol: r.tradingsymbol,
       ltp: q.last_price ?? null, change: q.net_change ?? null, volume: q.volume ?? null,
       oi: q.oi ?? q.open_interest ?? null, oiDayHigh: q.oi_day_high ?? null, oiDayLow: q.oi_day_low ?? null,
-      exchangeTimestamp: firstValidKiteTimestamp(q.timestamp, q.last_trade_time) };
+      exchangeTimestamp: firstValidKiteTimestamp(q.timestamp, q.last_trade_time),
+      exchangeTimestampSource: normalizeKiteTimestamp(q.timestamp) ? "timestamp" : (normalizeKiteTimestamp(q.last_trade_time) ? "last_trade_time_reference" : "unavailable"),
+      lastTradeTimestamp: normalizeKiteTimestamp(q.last_trade_time) };
   }).sort((a,b)=>a.strike-b.strike || a.type.localeCompare(b.type));
   const spotExchangeTimestamp = firstValidKiteTimestamp(spotQuote.timestamp, spotQuote.last_trade_time);
+  const spotExchangeTimestampSource = normalizeKiteTimestamp(spotQuote.timestamp) ? "timestamp" : (normalizeKiteTimestamp(spotQuote.last_trade_time) ? "last_trade_time_reference" : "unavailable");
   const exchangeTimes = [spotExchangeTimestamp, ...chain.map(q => q.exchangeTimestamp)]
     .map(value => value ? new Date(value).getTime() : NaN)
     .filter(value => Number.isFinite(value));
@@ -347,7 +350,7 @@ async function getNiftyOptionSnapshot(env, accessToken) {
     ? new Date(Math.min(...exchangeTimes)).toISOString()
     : null;
   return { underlying: "NIFTY 50", spot, expiry, atmStrike: atm,
-    fetchedAt: new Date().toISOString(), exchangeDataTimestamp, chain };
+    fetchedAt: new Date().toISOString(), exchangeDataTimestamp, exchangeDataTimestampSource: "oldest available timestamp across displayed NIFTY ±250-point option chain and spot; may fall back to last_trade_time outside session", spotExchangeTimestamp, spotExchangeTimestampSource, chain };
 }
 
 
@@ -565,9 +568,12 @@ async function getUnderlyingSnapshot(env, accessToken, prefix, quoteSymbol) {
   const chain = chosen.map(r=>{
     const q=quoteResult.data?.[`NFO:${r.tradingsymbol}`]||{};
     return {strike:Number(r.strike),type:r.instrument_type,ltp:q.last_price??null,oi:q.oi??q.open_interest??null,
-      exchangeTimestamp:firstValidKiteTimestamp(q.timestamp,q.last_trade_time)};
+      exchangeTimestamp:firstValidKiteTimestamp(q.timestamp,q.last_trade_time),
+      exchangeTimestampSource:normalizeKiteTimestamp(q.timestamp)?"timestamp":(normalizeKiteTimestamp(q.last_trade_time)?"last_trade_time_reference":"unavailable"),
+      lastTradeTimestamp:normalizeKiteTimestamp(q.last_trade_time)};
   }).sort((a,b)=>a.strike-b.strike || a.type.localeCompare(b.type));
   const stamp = firstValidKiteTimestamp(spotQuote.timestamp,spotQuote.last_trade_time);
+  const spotTimestampSource = normalizeKiteTimestamp(spotQuote.timestamp)?"timestamp":(normalizeKiteTimestamp(spotQuote.last_trade_time)?"last_trade_time_reference":"unavailable");
   const exchangeTimes = [stamp, ...chain.map(q => q.exchangeTimestamp)]
     .map(value => value ? new Date(value).getTime() : NaN)
     .filter(value => Number.isFinite(value));
@@ -575,7 +581,7 @@ async function getUnderlyingSnapshot(env, accessToken, prefix, quoteSymbol) {
   const exchangeDataTimestamp = exchangeTimes.length
     ? new Date(Math.min(...exchangeTimes)).toISOString()
     : null;
-  return {symbol:prefix,quoteSymbol,spot,expiry,atmStrike:atm,spotTimestamp:stamp,exchangeDataTimestamp,chain};
+  return {symbol:prefix,quoteSymbol,spot,expiry,atmStrike:atm,spotTimestamp:stamp,spotTimestampSource,exchangeDataTimestamp,exchangeDataTimestampSource:"oldest available timestamp across this market ATM ±₹500 option chain and spot; may fall back to last_trade_time outside session",chain};
 }
 
 function requireConfig(env) {
