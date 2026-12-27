@@ -124,6 +124,8 @@
   }
 
   function render() {
+    // Legacy paper-trading UI is not part of V10.6.6. Keep old handlers inert.
+    if (!$("lossValue")) return;
     const pnl = totalPnl();
     const loss = totalLoss();
     const remaining = Math.max(0, DAILY_LIMIT - loss);
@@ -1372,8 +1374,8 @@
   }
 
   render();
-  initV9();
-  initV10();
+  // V10.6.6: legacy V9/V10 paper panels are intentionally not initialized.
+  // The live NIFTY analysis panel is the single source of signal display.
   initV104();
   updateMarket();
   renderImages();
