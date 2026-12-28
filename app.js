@@ -357,43 +357,60 @@
     render();
   }
 
-  $("recordBtn").addEventListener("click", recordTrade);
+  // Optional legacy paper/notification controls are not present in the
+  // V10.6.6 live dashboard HTML. Guard them so missing elements cannot
+  // abort startup and prevent the live dashboard/Kite handlers from binding.
+  const recordBtn = $("recordBtn");
+  if (recordBtn) {
+    recordBtn.addEventListener("click", recordTrade);
+  }
 
-  $("paperLoss").addEventListener("keydown", e => {
-    if (e.key === "Enter") recordTrade();
-  });
+  const paperLoss = $("paperLoss");
+  if (paperLoss) {
+    paperLoss.addEventListener("keydown", e => {
+      if (e.key === "Enter") recordTrade();
+    });
+  }
 
-  $("resetBtn").addEventListener("click", () => {
-    if (!confirm("Delete all today's entries?")) return;
+  const resetBtn = $("resetBtn");
+  if (resetBtn) {
+    resetBtn.addEventListener("click", () => {
+      if (!confirm("Delete all today's entries?")) return;
 
-    const old = trades;
-    trades = trades.filter(t => t.date !== today());
+      const old = trades;
+      trades = trades.filter(t => t.date !== today());
 
-    if (!save()) trades = old;
+      if (!save()) trades = old;
 
-    render();
-  });
+      render();
+    });
+  }
 
-  $("notifyBtn").addEventListener("click", async () => {
-    if (!("Notification" in window)) {
-      $("notifyStatus").textContent =
-        "Notifications not supported.";
-      return;
-    }
+  const notifyBtn = $("notifyBtn");
+  if (notifyBtn) {
+    notifyBtn.addEventListener("click", async () => {
+      const notifyStatus = $("notifyStatus");
+      if (!("Notification" in window)) {
+        if (notifyStatus) notifyStatus.textContent = "Notifications not supported.";
+        return;
+      }
 
-    const permission = await Notification.requestPermission();
+      const permission = await Notification.requestPermission();
 
-    $("notifyStatus").textContent =
-      permission === "granted"
-        ? "Permission granted. Live push alerts are not connected."
-        : "Permission: " + permission;
+      if (notifyStatus) {
+        notifyStatus.textContent =
+          permission === "granted"
+            ? "Permission granted. Live push alerts are not connected."
+            : "Permission: " + permission;
+      }
 
-    if (permission === "granted") {
-      new Notification("AI Trading Assistant", {
-        body: "Demo notifications enabled."
-      });
-    }
-  });
+      if (permission === "granted") {
+        new Notification("AI Trading Assistant", {
+          body: "Demo notifications enabled."
+        });
+      }
+    });
+  }
 
   function isNseSessionWindow(now = new Date()) {
     const weekday = ["Mon", "Tue", "Wed", "Thu", "Fri"].includes(
