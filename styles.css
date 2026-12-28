@@ -420,3 +420,15 @@ button.primary, button.secondary, #a104Refresh { min-height:42px; border-radius:
 #v104Panel .signal-alert-status small{font-size:11px;color:#9eb2cc}
 #v104Panel .signal-alert-status.bull{border-color:#047857}#v104Panel .signal-alert-status.bull strong{color:#6ee7b7}
 #v104Panel .signal-alert-status.bear{border-color:#991b1b}#v104Panel .signal-alert-status.bear strong{color:#fca5a5}
+
+/* Recommended contract shown with every live directional setup. */
+#v104Panel .recommended-contract{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px 18px;align-items:center;margin-top:12px;padding:15px 16px;border:1px solid #38536f;border-radius:14px;background:linear-gradient(135deg,#102238,#0b1726)}
+#v104Panel .recommended-contract>div:first-child{display:flex;flex-direction:column;gap:4px}
+#v104Panel .recommended-contract small{font-size:10px;letter-spacing:.1em;font-weight:800;color:#9eb2cc}
+#v104Panel .recommended-contract strong{font-size:clamp(20px,2.6vw,27px);color:#e7f1ff}
+#v104Panel .recommended-contract span{font-size:12px;color:#a9bfd6}
+#v104Panel .recommended-contract-meta{display:flex;gap:16px;flex-wrap:wrap}
+#v104Panel .recommended-contract-meta span{display:flex;flex-direction:column;gap:4px}
+#v104Panel .recommended-contract-meta b{font-size:13px;color:#e7f1ff}
+#v104Panel .recommended-contract p{grid-column:1/-1;margin:0;font-size:12px;line-height:1.45;color:#b9cadd}
+@media(max-width:620px){#v104Panel .recommended-contract{grid-template-columns:1fr}#v104Panel .recommended-contract-meta{justify-content:space-between}}

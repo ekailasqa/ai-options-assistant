@@ -1325,6 +1325,17 @@
           ${tile("OPTION PREMIUM", premiumLabel, premiumState, a.cePremium.confirmed || a.pePremium.confirmed ? "good" : "wait")}
         </div>
         <div class="entry-decision"><div><small>FINAL DECISION</small><strong class="${stateClass}">${a.decision}</strong></div><p>${escapeHtml(a.reason)}</p></div>
+        ${(() => {
+          const side = a.decision.startsWith("CE ") ? "CE" : a.decision.startsWith("PE ") ? "PE" : null;
+          const strike = Number(m.atmStrike);
+          const contract = side && Array.isArray(m.chain)
+            ? m.chain.find(x => x.type === side && Number(x.strike) === strike)
+            : null;
+          const contractLtp = contract && Number.isFinite(Number(contract.ltp)) && Number(contract.ltp) > 0
+            ? `₹${a104Format(contract.ltp)}` : "Unavailable";
+          const contractSymbol = contract?.symbol || (side && Number.isFinite(strike) ? `NIFTY${String(m.expiry||"").replaceAll("-","").slice(2)}${strike}${side}` : "—");
+          return `<section class="recommended-contract" aria-live="polite"><div><small>RECOMMENDED CONTRACT TO MONITOR</small><strong>${side ? `NIFTY ${strike} ${side}` : "No contract selected"}</strong><span>${side ? escapeHtml(contractSymbol) : "Wait for a valid directional setup"}</span></div><div class="recommended-contract-meta"><span><small>EXPIRY</small><b>${side ? escapeHtml(m.expiry||"—") : "—"}</b></span><span><small>LIVE LTP</small><b>${side ? contractLtp : "—"}</b></span><span><small>STATUS</small><b>${side ? (a.decision.endsWith("WAIT FOR PREMIUM") ? "Monitor only" : "Confirmation passed") : "NO TRADE"}</b></span></div><p>${side ? "This is the ATM contract used by the signal engine. It is a contract to monitor, not an instruction to buy. Verify the live quote and liquidity in Kite." : "No recommended strike until a valid CE or PE setup is detected."}</p></section>`;
+        })()}
         <div class="entry-meta"><span>Market quote age (oldest spot/option timestamp): ${Number.isFinite(a.marketQuoteAge)?a.marketQuoteAge+"s":"timestamp unavailable"}</span><span>Backend response age: ${Number.isFinite(a.workerAge)?a.workerAge+"s":"timestamp unavailable"}</span><span>Last completed candle age (from completed-bar timestamp): ${Number.isFinite(a.candleAge)?a.candleAge+"s":"timestamp unavailable"}</span><span>Candle-to-spot timestamp gap: ${Number.isFinite(a.candleSpotGap)?a.candleSpotGap+"s":"unavailable"}</span><span>VWAP: ${i.vwap==null?"Unavailable":"₹"+a104Format(i.vwap)} · ${escapeHtml(a.vwapState)}</span><span>${title} automatic snapshot PCR (ATM ±₹500 strike scope): ${a.pcr==null?"—":a.pcr.toFixed(2)}</span><span>Spot timestamp source: ${escapeHtml(m.spotTimestampSource||"Kite timestamp / last-trade fallback")}</span><span>Automatic snapshot received: ${escapeHtml(m.fetchedAt||payload.fetchedAt||"unavailable")}</span><span>Oldest exchange timestamp in this market snapshot (ATM ±₹500 scope): ${escapeHtml(m.exchangeDataTimestamp||"unavailable")}</span><span>Timestamp scope: ${escapeHtml(m.exchangeDataTimestampSource||"market-specific ATM ±₹500 chain and spot")}</span></div>
         <details class="a104-diagnostics"><summary>Signal validation & data diagnostics</summary><small>
           PRICE: ${!a.valid?"HISTORICAL ONLY — ":""}${a.checks.priceBull?"PASS — above EMA20 with rising EMA":a.checks.priceBear?"PASS — below EMA20 with falling EMA":"WAIT — price/EMA direction not aligned"}<br>
