@@ -408,3 +408,15 @@ button.primary, button.secondary, #a104Refresh { min-height:42px; border-radius:
 
 /* Read-only release: hide legacy paper-trading and manual confluence UI. */
 #performancePanel, #v9DecisionPanel, #v10Panel, #paperTracker, #paperHistory, #reportsPanel, #imageJournal, #historyTools { display: none !important; }
+
+/* V10.6.7 live signal notification panel */
+#v104Panel .signal-alert-panel{margin:14px 0;padding:14px;border:1px solid #405775;border-radius:13px;background:#0a1627}
+#v104Panel .signal-alert-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#v104Panel .signal-alert-head h3{margin:0;font-size:16px}
+#v104Panel .signal-alert-head button{margin:4px 0}
+#v104Panel .signal-alert-status{display:flex;flex-direction:column;gap:5px;margin-top:10px;padding:13px;border-radius:10px;border:1px solid #475569;background:#172235}
+#v104Panel .signal-alert-status strong{font-size:18px;color:#fbbf24}
+#v104Panel .signal-alert-status span{font-size:13px;color:#d2deec;line-height:1.45}
+#v104Panel .signal-alert-status small{font-size:11px;color:#9eb2cc}
+#v104Panel .signal-alert-status.bull{border-color:#047857}#v104Panel .signal-alert-status.bull strong{color:#6ee7b7}
+#v104Panel .signal-alert-status.bear{border-color:#991b1b}#v104Panel .signal-alert-status.bear strong{color:#fca5a5}

@@ -1022,6 +1022,96 @@
   let autoLastPayload = null;
   let latestNiftyUnderlyingAnalysis = null;
   let latestNiftyOtmSnapshot = null;
+
+  // V10.6.7 live signal alerts: browser notifications + sound + visible status.
+  let signalAlertBaseline = null;
+  let signalAlertAudio = null;
+  const SIGNAL_ALERT_PREF_KEY = "aiOptionsSignalAlertsV1";
+  function signalAlertPrefs() {
+    try { return JSON.parse(localStorage.getItem(SIGNAL_ALERT_PREF_KEY) || "{}") || {}; }
+    catch (_) { return {}; }
+  }
+  function signalAlertSave(prefs) { try { localStorage.setItem(SIGNAL_ALERT_PREF_KEY, JSON.stringify(prefs)); } catch (_) {} }
+  function signalAlertBeep(kind = "change") {
+    const prefs = signalAlertPrefs();
+    if (prefs.sound === false) return;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      signalAlertAudio = signalAlertAudio || new Ctx();
+      if (signalAlertAudio.state === "suspended") signalAlertAudio.resume();
+      const osc = signalAlertAudio.createOscillator();
+      const gain = signalAlertAudio.createGain();
+      osc.type = "sine";
+      osc.frequency.value = kind === "confirmed" ? 880 : kind === "stale" ? 330 : 660;
+      gain.gain.setValueAtTime(0.0001, signalAlertAudio.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.12, signalAlertAudio.currentTime + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0001, signalAlertAudio.currentTime + 0.32);
+      osc.connect(gain); gain.connect(signalAlertAudio.destination);
+      osc.start(); osc.stop(signalAlertAudio.currentTime + 0.34);
+    } catch (error) { console.warn("Signal alert sound unavailable", error); }
+  }
+  function signalAlertNotify(title, body, kind = "change") {
+    const prefs = signalAlertPrefs();
+    if (prefs.sound !== false) signalAlertBeep(kind);
+    if (prefs.notifications && "Notification" in window && Notification.permission === "granted") {
+      try { new Notification(title, { body, tag: "ai-options-live-signal", renotify: true }); }
+      catch (error) { console.warn("Browser notification unavailable", error); }
+    }
+  }
+  function signalAlertRender(status, detail, kind = "neutral") {
+    const box = $("signalAlertStatus");
+    if (!box) return;
+    box.className = "signal-alert-status " + kind;
+    box.innerHTML = `<strong>${escapeHtml(status)}</strong><span>${escapeHtml(detail)}</span><small>Updates with the automatic NIFTY analysis polling. No orders are placed.</small>`;
+  }
+  function signalAlertObserve(analysis, market) {
+    const decision = analysis.decision;
+    const valid = !!analysis.valid;
+    const key = valid ? decision : "DATA BLOCKED";
+    const detail = valid ? analysis.reason : "Market data or timestamp validation failed. Do not use the previous signal.";
+    const kind = decision === "CE BIAS" || decision.startsWith("CE SETUP") ? "bull" : decision === "PE BIAS" || decision.startsWith("PE SETUP") ? "bear" : "neutral";
+    signalAlertRender(valid ? decision : "NO TRADE — DATA CHECK", detail, kind);
+    if (signalAlertBaseline === null) { signalAlertBaseline = key; return; }
+    if (key === signalAlertBaseline) return;
+    const previous = signalAlertBaseline;
+    signalAlertBaseline = key;
+    let title = "AI Options Assistant — Signal changed";
+    let body = `NIFTY status changed to ${valid ? decision : "NO TRADE — DATA CHECK"}. ${detail}`;
+    let alertKind = "change";
+    if (!valid) { title = "AI Options Assistant — Data warning"; alertKind = "stale"; }
+    else if (decision === "CE BIAS" || decision === "PE BIAS") { title = "AI Options Assistant — Entry checks confirmed"; alertKind = "confirmed"; }
+    else if (decision.startsWith("CE SETUP") || decision.startsWith("PE SETUP")) { title = "AI Options Assistant — Setup detected"; }
+    signalAlertNotify(title, body, alertKind);
+  }
+  function initSignalAlerts() {
+    const prefs = signalAlertPrefs();
+    if (prefs.sound === undefined) prefs.sound = true;
+    const notifyBtn = $("signalNotifyToggle");
+    const soundBtn = $("signalSoundToggle");
+    const refreshControls = () => {
+      if (notifyBtn) notifyBtn.textContent = prefs.notifications ? "Browser alerts: ON" : "Enable browser alerts";
+      if (soundBtn) soundBtn.textContent = prefs.sound === false ? "Sound: OFF" : "Sound: ON";
+      const note = $("signalAlertPermission");
+      if (note) note.textContent = !("Notification" in window) ? "Browser notifications are not supported here." : (Notification.permission === "denied" ? "Notifications blocked by browser. Allow them in site settings." : prefs.notifications ? "Browser alerts enabled when permission is granted." : "Enable browser alerts to receive alerts in another tab.");
+    };
+    notifyBtn?.addEventListener("click", async () => {
+      if (!("Notification" in window)) { refreshControls(); return; }
+      let permission = Notification.permission;
+      if (permission === "default") permission = await Notification.requestPermission();
+      prefs.notifications = permission === "granted";
+      signalAlertSave(prefs); refreshControls();
+      if (prefs.notifications) new Notification("AI Options Assistant", { body: "Browser signal alerts are enabled. Orders remain manual." });
+    });
+    soundBtn?.addEventListener("click", () => {
+      prefs.sound = prefs.sound === false;
+      signalAlertSave(prefs); refreshControls();
+      if (prefs.sound) signalAlertBeep("change");
+    });
+    refreshControls();
+    signalAlertRender("WAITING FOR LIVE ANALYSIS", "Connect Zerodha read-only to receive NIFTY signal updates.");
+  }
+
   function autoPanel() {
     if ($("v104Panel")) return;
     const host = $("zerodhaPanel") || $("v10Panel")?.parentElement || document.querySelector("main") || document.body;
@@ -1042,11 +1132,13 @@
       <p class="muted">Five checks before entry: PRICE · EMA 20 · RSI 14 · completed 5-minute CANDLE · ATM OPTION PREMIUM. Breakout and EMA20 pullback-reversal setups are checked for NIFTY only.</p>
       <div class="button-row"><button id="a104Refresh">Refresh NIFTY analysis</button><span id="a104Updated" class="muted">Waiting for Kite session…</span></div>
       <div id="a104Status" class="a104-status" aria-live="polite">Connect Zerodha read-only to begin automatic analysis.</div>
+      <section class="signal-alert-panel" aria-live="polite"><div class="signal-alert-head"><h3>Live signal alerts</h3><div><button id="signalNotifyToggle" type="button">Enable browser alerts</button> <button id="signalSoundToggle" type="button">Sound: ON</button></div></div><div id="signalAlertStatus" class="signal-alert-status neutral"><strong>WAITING FOR LIVE ANALYSIS</strong><span>Connect Zerodha read-only to receive NIFTY signal updates.</span></div><small id="signalAlertPermission">Browser alerts require permission. Sound starts after you interact with the sound control.</small></section>
       <div id="a104Markets" class="a104-grid"><div class="a104-card">NIFTY: waiting for market data.</div></div>
       <p class="muted">Transparent rule-based screening, not predictive AI. Two setups are checked: a 5-candle breakout or an EMA20 pullback-and-reversal. ATM premium confirmation compares the same strike and expiry across refreshes. Missing, stale or conflicting inputs produce NO TRADE. VWAP is supplementary when valid volume exists. No orders are placed.</p>
       <section class="a104-card" id="niftyOtmConfirmation" style="margin-top:14px"><h3> NIFTY · OI + Price Action Confirmation</h3><p id="niftyOtmDecision">Waiting for fresh underlying and Top 5 OTM snapshots. This layer is supplementary and cannot override a failed data gate.</p><div class="a104-kpis" id="niftyOtmBreadth"><div class="a104-kpi">CE premium breadth: —</div><div class="a104-kpi">PE premium breadth: —</div><div class="a104-kpi">CE OI context: —</div><div class="a104-kpi">PE OI context: —</div></div><small id="niftyOtmExplain">First successful refresh establishes same-contract baselines. Refresh again during the live NSE session to compare.</small></section>`;
     host.parentElement.insertBefore(panel, host);
     $("a104Refresh").addEventListener("click", refreshAutomaticMarkets);
+    initSignalAlerts();
   }
 
   function a104Format(value, digits = 2) {
@@ -1214,6 +1306,7 @@
       const a = a104AnalyseMarket(m, prior), i = a.ind;
       if (m.symbol === "NIFTY") latestNiftyUnderlyingAnalysis = a;
       const title = "NIFTY";
+      signalAlertObserve(a, m);
       const premium = a.decision === "PE BIAS" ? a.pePremium : a.cePremium;
       const premiumLabel = `ATM CE ₹${a104Format(a.cePremium.current)} · PE ₹${a104Format(a.pePremium.current)}`;
       const priceState = a.checks.priceBull ? "Above rising EMA" : a.checks.priceBear ? "Below falling EMA" : "Trend not aligned";
@@ -1268,6 +1361,11 @@
         ? {...data, sessionDate:a104SessionDate()} : null;
     } catch (error) {
       $("a104Status").textContent = "Automatic analysis unavailable: " + error.message + ". Decision remains NO TRADE.";
+      signalAlertRender("NO TRADE — DATA CHECK", "Automatic market analysis failed: " + error.message + ". Wait for a successful fresh snapshot.", "neutral");
+      if (signalAlertBaseline !== "DATA BLOCKED") {
+        signalAlertBaseline = "DATA BLOCKED";
+        signalAlertNotify("AI Options Assistant — Data warning", "Automatic NIFTY analysis failed. Treat the signal as NO TRADE until fresh data returns.", "stale");
+      }
     } finally { autoRefreshBusy = false; }
   }
   function renderNiftyOtmConfirmation(data) {
