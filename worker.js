@@ -34,6 +34,39 @@ const STATE_COOKIE = "kite_oauth_state";
 const SESSION_TTL = 60 * 60 * 24;
 
 
+
+async function getHistoricalReplayDefaults(env, accessToken) {
+  const today = new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+  const index = await getIndexInstrumentToken(env, accessToken, "NIFTY 50");
+  const end = `${today} 23:59:59`;
+  const fromDate = new Date(Date.now() - 21 * 86400000);
+  const from = new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"}).format(fromDate) + " 00:00:00";
+  const q = new URLSearchParams({from,to:end});
+  const daily = await kiteGet(`/instruments/historical/${index.token}/day?${q.toString()}`,env,accessToken);
+  const candles = daily.data?.candles;
+  const sessions = Array.isArray(candles) ? candles.map(c => normalizeKiteTimestamp(c[0]).slice(0,10)).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d < today).sort() : [];
+  if (!sessions.length) throw new Error("Kite did not return a completed NIFTY daily candle in the recent date range.");
+  const marketDate = sessions[sessions.length - 1];
+
+  const cacheKey = "instrument-master:NFO:all:v3";
+  let rows;
+  const cached = await env.KITE_SESSIONS.get(cacheKey);
+  if (cached) { try { rows = JSON.parse(cached); } catch { rows = null; } }
+  if (!Array.isArray(rows) || !rows.length) {
+    const response = await fetch(`${KITE_API}/instruments/NFO`, {headers:{"X-Kite-Version":"3","Authorization":`token ${env.KITE_API_KEY}:${accessToken}`}});
+    if (!response.ok) throw new Error(`NFO instrument master failed (HTTP ${response.status}).`);
+    rows = parseKiteCsv(await response.text()).filter(r=>r.segment==="NFO-OPT" && r.exchange==="NFO" && (r.instrument_type==="CE"||r.instrument_type==="PE"));
+    await env.KITE_SESSIONS.put(cacheKey,JSON.stringify(rows),{expirationTtl:86400});
+  }
+  const expiries = [...new Set(rows.filter(r=>String(r.tradingsymbol||"").startsWith("NIFTY") && /^\d{4}-\d{2}-\d{2}$/.test(String(r.expiry||"")) && r.expiry >= marketDate).map(r=>r.expiry))].sort();
+  const expiry = expiries.find(d => {
+    const contracts = rows.filter(r=>String(r.tradingsymbol||"").startsWith("NIFTY") && r.expiry===d);
+    return contracts.some(r=>r.instrument_type==="CE") && contracts.some(r=>r.instrument_type==="PE");
+  });
+  if (!expiry) throw new Error(`No currently listed NIFTY expiry on or after historical session ${marketDate}. Select an expiry manually.`);
+  return {marketDate,expiry,source:"Kite latest completed NIFTY daily candle + currently listed NIFTY contracts",todayIST:today};
+}
+
 async function getNiftyHistoricalReplay(env, accessToken, date, expiry) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("Date must use YYYY-MM-DD.");
   if (date >= new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date())) {
@@ -175,6 +208,7 @@ export default {
             "/api/zerodha/auto-market",
             "/api/zerodha/nifty-otm",
             "/api/zerodha/historical-replay",
+            "/api/zerodha/historical-replay/defaults",
             "/api/zerodha/session"
           ]
         }, 200, origin, allowedOrigin);
@@ -252,6 +286,13 @@ export default {
         if (!session) return json({ connected: false, error: "Please connect Zerodha again." }, 401, origin, allowedOrigin);
         const result = await getNiftyTopFiveOtm(env, session.accessToken);
         return json({ connected: true, mode: "read_only_nifty_top5_otm", ...result }, 200, origin, allowedOrigin);
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/zerodha/historical-replay/defaults") {
+        const session = await getSession(request, env);
+        if (!session) return json({connected:false,error:"Please connect Zerodha again."},401,origin,allowedOrigin);
+        const defaults = await getHistoricalReplayDefaults(env,session.accessToken);
+        return json({connected:true,mode:"read_only_historical_replay_defaults",...defaults},200,origin,allowedOrigin);
       }
 
       if (request.method === "GET" && url.pathname === "/api/zerodha/historical-replay") {

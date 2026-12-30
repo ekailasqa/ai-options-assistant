@@ -695,6 +695,28 @@
     window.location.assign(url);
   }
 
+
+  async function loadHistoricalReplayDefaults() {
+    const dateInput = $("replayDate"), expiryInput = $("replayExpiry");
+    const status = $("historicalReplayStatus");
+    const sessionId = sessionStorage.getItem("aiOptionsKiteSessionV8") || "";
+    const settings = readKiteSettings();
+    if (!sessionId || !settings?.backend || !dateInput || !expiryInput) return;
+    try {
+      const response = await fetch(settings.backend + "/api/zerodha/historical-replay/defaults", {
+        method:"GET", credentials:"omit", cache:"no-store",
+        headers:{Accept:"application/json",Authorization:"Bearer "+sessionId}
+      });
+      const data = await readBackendJson(response,"/api/zerodha/historical-replay/defaults");
+      if (!data.marketDate || !data.expiry) throw new Error("Worker did not return valid replay defaults.");
+      dateInput.value = data.marketDate;
+      expiryInput.value = data.expiry;
+      if (status) status.textContent = `Defaults loaded from Kite: latest completed NIFTY session ${data.marketDate}; nearest currently listed expiry on or after that date ${data.expiry}. You can change either field manually.`;
+    } catch (error) {
+      if (status) status.textContent = `Could not auto-load historical replay defaults: ${error.message}. You can still select the market date and expiry manually.`;
+    }
+  }
+
   async function runHistoricalReplay() {
     const status = $("historicalReplayStatus"), summary = $("historicalReplaySummary"), body = $("historicalReplayBody");
     const sessionId = sessionStorage.getItem("aiOptionsKiteSessionV8") || "";
@@ -1506,6 +1528,7 @@
   updateMarket();
   renderImages();
   initKite();
+  loadHistoricalReplayDefaults();
 
   setInterval(() => {
     render();

@@ -13,11 +13,11 @@
   <div class="section-heading"><h2>Historical Replay <small>NIFTY · 5-minute · read-only</small></h2></div>
   <p class="muted">Replay a completed session using Kite historical candles. The selected contracts are fixed from the first NIFTY candle's ATM; this is an audit replay, not simulated executable trading.</p>
   <div class="form-grid">
-    <label for="replayDate">Market date</label><input id="replayDate" type="date" value="2026-12-24">
-    <label for="replayExpiry">Option expiry</label><input id="replayExpiry" type="date" value="2026-12-29">
+    <label for="replayDate">Market date</label><input id="replayDate" type="date">
+    <label for="replayExpiry">Option expiry</label><input id="replayExpiry" type="date">
   </div>
   <div class="button-row"><button class="primary" id="runHistoricalReplayBtn">Run historical replay</button></div>
-  <p id="historicalReplayStatus" class="muted" aria-live="polite">Connect Zerodha read-only, then run the replay.</p>
+  <p id="historicalReplayStatus" class="muted" aria-live="polite">Connect Zerodha read-only to load the latest completed session and a valid expiry automatically. You can change both fields manually.</p>
   <div id="historicalReplaySummary" class="kite-readings" hidden></div>
   <div class="table-wrap"><table class="option-table"><thead><tr><th>Time</th><th>NIFTY</th><th>EMA20</th><th>RSI14</th><th>CE premiums rising</th><th>PE premiums rising</th><th>CE ΔOI</th><th>PE ΔOI</th><th>Price + breadth setup</th><th>3-candle outcome (NIFTY pts · basket premium)</th></tr></thead><tbody id="historicalReplayBody"><tr><td colspan="10">No replay loaded.</td></tr></tbody></table></div>
   <p class="muted">Replay validation combines breakout or EMA20 pullback/reversal with at least 3 of 5 rising same-side premiums. OI is context only. Follow-through is measured after 3, 6 and 12 candles using NIFTY points and the fixed five-contract average premium; this is not a realistic fill simulation.</p>
