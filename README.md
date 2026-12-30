@@ -89,3 +89,8 @@ The replay uses the first NIFTY 5-minute candle close to select ATM, then fixes 
 
 
 V10.6.4 adds historical breakout and EMA20 pullback validation, 3/6/12-candle forward outcome analysis, and staggered 15-second Kite REST polling for NIFTY/ATM and Top 5 OTM data. See RELEASE-NOTES-V10.6.4.md for limitations and deployment steps.
+
+
+## V10.6.8 Automatic Live NIFTY Expiry
+
+Live NIFTY option-chain, automatic analysis and Top 5 OTM monitoring use the nearest unexpired expiry from the current Kite NFO instrument master, validated for both CE and PE. The instrument master is cached by India trading date. Historical Replay continues to use the manually selected expiry. See RELEASE-NOTES-V10.6.8.md.

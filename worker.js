@@ -1,5 +1,5 @@
 /**
- * AI Trading Assistant V10.6.4 — Cloudflare Worker
+ * AI Options Assistant V10.6.8 — Cloudflare Worker
  * Zerodha Kite Connect: READ-ONLY endpoints only.
  *
  * Required Worker settings:
@@ -16,7 +16,7 @@
 
 const APP_CONFIG = Object.freeze({
   application: "AI Options Assistant",
-  version: "10.6.4",
+  version: "10.6.8",
   broker: "Zerodha",
   markets: ["NIFTY 50"],
   liveMarketData: "quote_snapshots",
@@ -429,30 +429,59 @@ function firstValidKiteTimestamp(...values) {
   return null;
 }
 
-async function getNiftyOptionSnapshot(env, accessToken) {
-  // Instrument master is cached in KV for one day; tokens/symbols are refreshed daily.
-  const cacheKey = "instrument-master:NFO:all:v3";
+
+function todayIstDate() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit"
+  }).format(new Date());
+}
+
+// Daily instrument-master cache: expiry selection must follow Kite's current
+// contract list, not a stale list retained across a trading-date rollover.
+async function getNfoOptionRows(env, accessToken) {
+  const todayIST = todayIstDate();
+  const cacheKey = `instrument-master:NFO:options:v4:${todayIST}`;
   let rows;
   const cached = await env.KITE_SESSIONS.get(cacheKey);
   if (cached) {
     try { rows = JSON.parse(cached); } catch { rows = null; }
   }
-  if (!rows) {
+  if (!Array.isArray(rows) || !rows.length) {
     const response = await fetch(`${KITE_API}/instruments/NFO`, {
       headers: { "X-Kite-Version": "3", "Authorization": `token ${env.KITE_API_KEY}:${accessToken}` }
     });
-    if (!response.ok) throw new Error("Could not download the NFO instrument list from Kite.");
-    const csv = await response.text();
-    // Cache the complete NFO option universe so NIFTY and BANKNIFTY share a valid master.
-    rows = parseKiteCsv(csv).filter(r => r.segment === "NFO-OPT" && r.exchange === "NFO" &&
-      (r.instrument_type === "CE" || r.instrument_type === "PE"));
-    await env.KITE_SESSIONS.put(cacheKey, JSON.stringify(rows), { expirationTtl: 86400 });
+    if (!response.ok) throw new Error(`NFO instrument master failed (HTTP ${response.status}).`);
+    rows = parseKiteCsv(await response.text()).filter(r =>
+      r.segment === "NFO-OPT" && r.exchange === "NFO" &&
+      (r.instrument_type === "CE" || r.instrument_type === "PE") &&
+      /^\d{4}-\d{2}-\d{2}$/.test(String(r.expiry || "")) &&
+      Number.isFinite(Number(r.strike)) && String(r.tradingsymbol || "")
+    );
+    if (!rows.length) throw new Error("Kite NFO instrument master contains no valid NIFTY option records.");
+    await env.KITE_SESSIONS.put(cacheKey, JSON.stringify(rows), { expirationTtl: 60 * 60 * 12 });
   }
-  rows = rows.filter(r => String(r.tradingsymbol || "").startsWith("NIFTY"));
-  const today = new Date().toISOString().slice(0, 10);
-  const expiries = [...new Set(rows.map(r => r.expiry).filter(e => e >= today))].sort();
-  if (!expiries.length) throw new Error("No unexpired NIFTY options found in the instrument list.");
-  const expiry = expiries[0];
+  return { rows, todayIST, cacheKey };
+}
+
+function selectNearestNiftyExpiry(rows, todayIST) {
+  const niftyRows = rows.filter(r =>
+    String(r.tradingsymbol || "").startsWith("NIFTY") && r.expiry >= todayIST
+  );
+  const expiries = [...new Set(niftyRows.map(r => r.expiry))].sort();
+  for (const expiry of expiries) {
+    const contracts = niftyRows.filter(r => r.expiry === expiry);
+    const hasCe = contracts.some(r => r.instrument_type === "CE");
+    const hasPe = contracts.some(r => r.instrument_type === "PE");
+    if (hasCe && hasPe) return { expiry, contracts };
+  }
+  throw new Error("No valid unexpired NIFTY expiry with both CE and PE contracts was found in Kite instrument master.");
+}
+
+async function getNiftyOptionSnapshot(env, accessToken) {
+  const master = await getNfoOptionRows(env, accessToken);
+  const selected = selectNearestNiftyExpiry(master.rows, master.todayIST);
+  const rows = selected.contracts;
+  const expiry = selected.expiry;
   const spotResult = await kiteGet("/quote?i=NSE%3ANIFTY%2050", env, accessToken);
   const spotQuote = spotResult.data?.["NSE:NIFTY 50"] || {};
   const spot = spotQuote.last_price;
@@ -482,8 +511,8 @@ async function getNiftyOptionSnapshot(env, accessToken) {
   const exchangeDataTimestamp = exchangeTimes.length
     ? new Date(Math.min(...exchangeTimes)).toISOString()
     : null;
-  return { underlying: "NIFTY 50", spot, expiry, atmStrike: atm,
-    fetchedAt: new Date().toISOString(), exchangeDataTimestamp, exchangeDataTimestampSource: "oldest available timestamp across displayed NIFTY ±250-point option chain and spot; may fall back to last_trade_time outside session", spotExchangeTimestamp, spotExchangeTimestampSource, chain };
+  return { underlying: "NIFTY 50", spot, expiry, expirySelection: "nearest_unexpired_from_current_kite_instrument_master",
+    atmStrike: atm, fetchedAt: new Date().toISOString(), exchangeDataTimestamp, exchangeDataTimestampSource: "oldest available timestamp across displayed NIFTY ±250-point option chain and spot; may fall back to last_trade_time outside session", spotExchangeTimestamp, spotExchangeTimestampSource, chain };
 }
 
 
@@ -498,27 +527,15 @@ function spotTimestampForBaseline(quote) {
 }
 
 async function getNiftyTopFiveOtm(env, accessToken) {
-  const cacheKey = "instrument-master:NFO:all:v3";
-  let rows;
-  const cached = await env.KITE_SESSIONS.get(cacheKey);
-  if (cached) { try { rows = JSON.parse(cached); } catch { rows = null; } }
-  if (!Array.isArray(rows) || !rows.length) {
-    const response = await fetch(`${KITE_API}/instruments/NFO`, { headers: { "X-Kite-Version": "3", "Authorization": `token ${env.KITE_API_KEY}:${accessToken}` } });
-    if (!response.ok) throw new Error(`NFO instrument master failed (HTTP ${response.status}).`);
-    rows = parseKiteCsv(await response.text()).filter(r => r.segment === "NFO-OPT" && r.exchange === "NFO" && (r.instrument_type === "CE" || r.instrument_type === "PE"));
-    await env.KITE_SESSIONS.put(cacheKey, JSON.stringify(rows), { expirationTtl: 86400 });
-  }
-  const todayIST = new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
-  const niftyRows = rows.filter(r => String(r.tradingsymbol || "").startsWith("NIFTY") && r.expiry >= todayIST);
-  const expiries = [...new Set(niftyRows.map(r => r.expiry))].sort();
-  if (!expiries.length) throw new Error("No unexpired NIFTY option contracts were found in Kite instrument master.");
-  const expiry = expiries[0];
+  const master = await getNfoOptionRows(env, accessToken);
+  const selected = selectNearestNiftyExpiry(master.rows, master.todayIST);
+  const expiry = selected.expiry;
+  const contracts = selected.contracts;
   const spotKey = "NSE:NIFTY 50";
   const spotResult = await kiteGet(`/quote?i=${encodeURIComponent(spotKey)}`, env, accessToken);
   const spotQuote = spotResult.data?.[spotKey] || {};
   const spot = Number(spotQuote.last_price);
   if (!Number.isFinite(spot) || spot <= 0) throw new Error("NIFTY spot quote is unavailable.");
-  const contracts = niftyRows.filter(r => r.expiry === expiry);
   const strikes = [...new Set(contracts.map(r => Number(r.strike)).filter(Number.isFinite))].sort((a,b)=>a-b);
   if (!strikes.length) throw new Error("No valid NIFTY strikes found for the nearest expiry.");
   const atmStrike = strikes.reduce((best, value) => Math.abs(value-spot) < Math.abs(best-spot) ? value : best, strikes[0]);
@@ -541,7 +558,7 @@ async function getNiftyTopFiveOtm(env, accessToken) {
   const totalPeOi = puts.reduce((n,x)=>n+(Number(x.oi)||0),0);
   const pcr = totalCeOi > 0 ? totalPeOi/totalCeOi : null;
   const snapshotAt = new Date().toISOString();
-  const sessionDate = todayIST;
+  const sessionDate = master.todayIST;
   const baselineKey = `nifty-otm-oi:${sessionDate}:${expiry}`;
   let previous = null;
   const old = await env.KITE_SESSIONS.get(baselineKey);
@@ -556,7 +573,7 @@ async function getNiftyTopFiveOtm(env, accessToken) {
     return age >= 0 && age <= 180;
   });
   const priorAt = previous?.capturedAt ? Date.parse(previous.capturedAt) : NaN;
-  const previousFreshSameSession = previous?.sessionDate === todayIST && Number.isFinite(priorAt) &&
+  const previousFreshSameSession = previous?.sessionDate === sessionDate && Number.isFinite(priorAt) &&
     (Date.now() - priorAt) >= 0 && (Date.now() - priorAt) <= 180000;
   const baselineUsable = sessionWindow && quoteFresh && previousFreshSameSession;
   const withDelta = contractsOut.map(x => {
@@ -576,11 +593,11 @@ async function getNiftyTopFiveOtm(env, accessToken) {
   const ltpBySymbol = Object.fromEntries(contractsOut.filter(x=>x.ltp != null && Number.isFinite(Number(x.ltp)) && Number(x.ltp)>0).map(x=>[x.symbol,Number(x.ltp)]));
   // Never overwrite the session baseline with closed-market or stale exchange quotes.
   if (sessionWindow && quoteFresh) {
-    await env.KITE_SESSIONS.put(baselineKey, JSON.stringify({capturedAt:snapshotAt,sessionDate:todayIST,oiBySymbol,ltpBySymbol}), {expirationTtl:60*60*36});
+    await env.KITE_SESSIONS.put(baselineKey, JSON.stringify({capturedAt:snapshotAt,sessionDate,oiBySymbol,ltpBySymbol}), {expirationTtl:60*60*36});
   }
   const spotTimestamp = firstValidKiteTimestamp(spotQuote.timestamp,spotQuote.last_trade_time);
   const allTimes = [spotTimestamp,...contractsOut.map(x=>x.exchangeTimestamp)].filter(Boolean).map(x=>new Date(x).getTime()).filter(Number.isFinite);
-  return {underlying:"NIFTY 50",spot,atmStrike,expiry,sessionDate,fetchedAt:snapshotAt,spotTimestamp,
+  return {underlying:"NIFTY 50",spot,atmStrike,expiry,expirySelection:"nearest_unexpired_from_current_kite_instrument_master",sessionDate,fetchedAt:snapshotAt,spotTimestamp,
     oldestExchangeTimestamp:allTimes.length?new Date(Math.min(...allTimes)).toISOString():null,
     pcr,oiScope:"five nearest OTM CE + five nearest OTM PE; excludes ATM and all other strikes",
     totalCeOi,totalPeOi,ce:withDelta.filter(x=>x.type==="CE").sort((a,b)=>a.strike-b.strike),
@@ -766,25 +783,11 @@ async function getIndexIndicators(env, accessToken, symbol) {
 }
 
 async function getUnderlyingSnapshot(env, accessToken, prefix, quoteSymbol) {
-  const instrumentKey = "instrument-master:NFO:all:v3";
-  let rows;
-  const cached = await env.KITE_SESSIONS.get(instrumentKey);
-  if (cached) { try { rows = JSON.parse(cached); } catch { rows = null; } }
-  if (!rows) {
-    const response = await fetch(`${KITE_API}/instruments/NFO`, {
-      headers: { "X-Kite-Version": "3", "Authorization": `token ${env.KITE_API_KEY}:${accessToken}` }
-    });
-    if (!response.ok) throw new Error("Could not download NFO instrument list.");
-    const csv = await response.text(), lines = csv.trim().split(/\r?\n/), headers = lines.shift().split(",");
-    rows = lines.map(line => { const cols = line.split(","); const row = {}; headers.forEach((h,i)=>row[h]=cols[i]||""); return row; })
-      .filter(r => r.segment === "NFO-OPT" && r.exchange === "NFO" && (r.instrument_type === "CE" || r.instrument_type === "PE"));
-    await env.KITE_SESSIONS.put(instrumentKey, JSON.stringify(rows), {expirationTtl:86400});
-  }
-  const today = new Date().toISOString().slice(0,10);
-  const relevant = rows.filter(r => String(r.tradingsymbol||"").startsWith(prefix));
-  const expiries = [...new Set(relevant.map(r=>r.expiry).filter(e=>e>=today))].sort();
-  if (!expiries.length) throw new Error(`No unexpired ${prefix} options found.`);
-  const expiry = expiries[0];
+  if (prefix !== "NIFTY") throw new Error(`Unsupported underlying ${prefix}; this app is NIFTY-only.`);
+  const master = await getNfoOptionRows(env, accessToken);
+  const selected = selectNearestNiftyExpiry(master.rows, master.todayIST);
+  const relevant = selected.contracts;
+  const expiry = selected.expiry;
   const spotResult = await kiteGet(`/quote?i=${encodeURIComponent(quoteSymbol)}`, env, accessToken);
   const spotQuote = spotResult.data?.[quoteSymbol] || {};
   const spot = Number(spotQuote.last_price);
